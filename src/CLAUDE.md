@@ -32,5 +32,6 @@ On macOS the main window is transparent over the system's native sidebar materia
 
 `bunfig.toml` preloads `test/happydom.ts` (must load first) and then `test/setup.ts` (jest-dom matchers, Tauri mocks, `URL.createObjectURL` stubs, `cleanup`). Import test APIs from `bun:test`.
 - **`mock.module` is process-wide.** Bun runs every test file in one process, so a module mocked in one file is mocked for all of them. The Tauri modules are mocked once, in `setup.ts`, with every export any test needs; add new exports there. To fake one of the app's own modules, use `spyOn(namespace, 'fn')` and `mockRestore()` it in `afterAll`, as `App.test.tsx` does.
+- **No timer may outlive its test.** `invoke` is one shared mock, so a module-level timer that calls it a second later takes an answer queued by whichever test is running then, and which test that is depends on the file order, which differs between Linux and macOS. `setup.ts` discards `diagnostics.ts`'s pending frame report after each test; give any new module-level timer the same treatment.
 - **No `vi.mocked`.** Use `mocked(fn)` from `test/mocked.ts`.
 - The day picker is a Headless UI `Listbox`: tests open it by clicking the `Day` button and then the option.

@@ -35,6 +35,7 @@ mock.module('@tauri-apps/api/event', () => ({
 export const TEST_ROOT = 'Timelapse_test_root';
 const { setTimelapseRootForTests } = await import('../timelapseRoot');
 setTimelapseRootForTests(TEST_ROOT);
+const { discardFrameReportsForTests } = await import('../diagnostics');
 
 // Mock URL.createObjectURL and URL.revokeObjectURL
 globalThis.URL.createObjectURL = mock(() => 'blob:mock-url');
@@ -43,4 +44,5 @@ globalThis.URL.revokeObjectURL = mock();
 // Cleanup after each test case
 afterEach(() => {
   cleanup();
+  discardFrameReportsForTests();
 });

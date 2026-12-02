@@ -58,3 +58,15 @@ function scheduleReport(): void {
     void invoke("report_frames_shown", batch).catch((): void => {});
   }, 1000);
 }
+
+/**
+ * Drops the frame timings not yet sent and their timer. Tests call it after
+ * each case: the timer would otherwise fire a second later, in whichever test
+ * is running then, and its `invoke` would take an answer that test queued.
+ */
+export function discardFrameReportsForTests(): void {
+  if (framesShownTimer) clearTimeout(framesShownTimer);
+  framesShownTimer = null;
+  framesShown = [];
+  videoSeeks = [];
+}

@@ -26,10 +26,6 @@ function day(date: string, frameCount: number): Day {
 beforeEach(() => {
   mock.clearAllMocks();
   mocked(invoke).mockReset();
-  mocked(invoke).mockImplementation(async (cmd) => {
-    console.warn('DIAG unqueued invoke', cmd, new Error().stack);
-    return undefined;
-  });
   watchers.clear();
   mocked(watch).mockImplementation(async (path, callback) => {
     const key = String(path);
