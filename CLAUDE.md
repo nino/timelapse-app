@@ -25,7 +25,7 @@ Tests:
 
 **Before opening a PR, run the `pre-pr` skill** (`.claude/skills/pre-pr/SKILL.md`): it reviews your own diff, fixes what it finds and runs the CI checks.
 
-CI: `.github/workflows/ci.yml` runs on every PR and push to `main`. A Linux job runs lint, `bun run build` and `bun test`; a macOS job builds the frontend (`generate_context!` needs `dist/`), fetches the bundled ffmpeg, puts it on `PATH` for the tests, and runs `cargo test --workspace`.
+CI: `.github/workflows/ci.yml` runs on every PR and push to `main`. A Linux job runs lint, `bun run build` and `bun test`; a macOS job runs `bun test` too (the release job tests on macOS, where the test files run in a different order), builds the frontend (`generate_context!` needs `dist/`), fetches the bundled ffmpeg, puts it on `PATH` for the tests, and runs `cargo test --workspace`.
 
 ## Architecture
 

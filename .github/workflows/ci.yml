@@ -59,6 +59,11 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
+      # The release job runs the frontend tests on macOS too, so a test that
+      # only fails there must show up on the PR, not block the release.
+      - name: Test the frontend
+        run: bun test
+
       # tauri::generate_context! fails to compile when frontendDist (../dist)
       # does not exist.
       - name: Build the frontend
