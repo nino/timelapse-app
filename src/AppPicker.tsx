@@ -3,7 +3,12 @@ import React from "react";
 
 import { formatFrames, type DayApps } from "./apps";
 import { Chevron, DropdownOption, passShortcutsOn } from "./Dropdown";
+import { useTimeout } from "./hooks/useTimeout";
 import { dropdownButton, menuPanel } from "./ui";
+
+// How long a picked app stays crossed out while the next day's apps load, so
+// stepping between days it isn't on doesn't flash it un-crossed.
+const MISSING_HOLD_MS = 200;
 
 /**
  * The app filter beside the find bar, built like the day picker: "All apps",
@@ -21,7 +26,10 @@ export function AppPicker({
   onChange: (app: string | null) => void;
 }): React.ReactNode {
   const apps = dayApps?.apps ?? [];
-  const missing = value !== null && dayApps !== null && !apps.some((app) => app.name === value);
+  const missing = useHeldMissing(
+    value,
+    dayApps === null ? null : value !== null && !apps.some((app) => app.name === value),
+  );
   return (
     <Listbox value={value} onChange={onChange}>
       <ListboxButton
@@ -46,7 +54,7 @@ export function AppPicker({
         className={`${menuPanel} w-64`}
       >
         <AppOption value={null} label="All apps" />
-        {missing && <AppOption value={value} label={value} detail="Not on this day" />}
+        {missing && value !== null && <AppOption value={value} label={value} detail="Not on this day" />}
         {apps.map((app) => (
           <AppOption key={app.name} value={app.name} label={app.name} detail={formatFrames(app.frames)} />
         ))}
@@ -77,4 +85,20 @@ function AppOption({
       )}
     </DropdownOption>
   );
+}
+
+/**
+ * Whether `value` is crossed out: `known` once the day's apps are in, and
+ * while they load (`known` null), what it last was for this same `value`, for
+ * up to MISSING_HOLD_MS.
+ */
+function useHeldMissing(value: string | null, known: boolean | null): boolean {
+  const [last, setLast] = React.useState<{ value: string | null; missing: boolean }>({ value, missing: false });
+  const [holdOver, setHoldOver] = React.useState(false);
+  const loading = known === null;
+  if (!loading && (last.value !== value || last.missing !== known)) setLast({ value, missing: known });
+  if (!loading && holdOver) setHoldOver(false);
+  useTimeout(() => setHoldOver(true), loading && last.missing ? MISSING_HOLD_MS : null);
+  if (!loading) return known;
+  return last.value === value && last.missing && !holdOver;
 }
