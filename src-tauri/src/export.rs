@@ -8,8 +8,10 @@
 //!    (`day_apps`, the same stretches the viewer's app filter plays), as the
 //!    frame source stores them (`FrameSource::clips`: runs of screenshots, or
 //!    stretches of one video), thinned to every `step`-th frame across the
-//!    whole export. This list is meant to serve other exporters too, such as
-//!    an editing timeline that points at the source files.
+//!    whole export. The same list makes a DaVinci Resolve timeline
+//!    (`resolve_timeline`, `resolve_xml`), which points at the videos where
+//!    they are and encodes only the screenshots (and any video at another
+//!    rate than the timeline's 15 fps).
 //! 2. `render` decodes each part with its own ffmpeg, scaled and padded to
 //!    the library's 1800×1124 like the converter's videos, and pipes the raw
 //!    frames into one encoder ffmpeg that writes the file. Sources differ in
@@ -37,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::ScreenshotDatabase;
 use crate::day_apps;
+use crate::resolve_xml;
 
 /// Size and rate of the exported video: the converter's.
 const WIDTH: usize = 1800;
@@ -58,9 +61,24 @@ pub struct ExportRequest {
     pub end: String,
     /// App names as `day_apps` gives them; empty for every frame.
     pub apps: Vec<String>,
-    /// Keep every `step`-th frame.
+    /// Keep every `step`-th frame. A Resolve timeline keeps them all.
     pub step: usize,
     pub output: String,
+    #[serde(default)]
+    pub format: ExportFormat,
+}
+
+/// What an export writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    /// One video file.
+    #[default]
+    Video,
+    /// A DaVinci Resolve timeline (`resolve_xml`) pointing at the library's
+    /// videos, with the screenshots it needs encoded into a video in a
+    /// "<name> media" folder beside it.
+    Resolve,
 }
 
 /// An app on the days of a span and about how many frames it was in front
@@ -108,12 +126,15 @@ pub enum Part {
         index: usize,
         step: usize,
     },
-    /// Frames `first`, `first + step`, … before `first + count` of a video.
+    /// Frames `first`, `first + step`, … before `first + count` of a video
+    /// of `frames` frames, which holds part of `day`.
     Video {
         path: PathBuf,
+        day: String,
         first: usize,
         count: usize,
         step: usize,
+        frames: usize,
         fps: f64,
     },
 }
@@ -261,10 +282,10 @@ fn thin(clips: Vec<(String, Clip)>, step: usize) -> Vec<Part> {
                     parts.push(Part::Images { paths: kept, day, index: index + skip, step });
                 }
             }
-            Clip::Video { path, first, count, fps } => {
+            Clip::Video { path, first, count, frames, fps } => {
                 seen += count;
                 if skip < count {
-                    parts.push(Part::Video { path, first: first + skip, count: count - skip, step, fps });
+                    parts.push(Part::Video { path, day, first: first + skip, count: count - skip, step, frames, fps });
                 }
             }
         }
@@ -357,6 +378,10 @@ pub fn run(
 ) {
     let running = &claim.0;
     let output = PathBuf::from(&request.output);
+    let mut request = request;
+    if request.format == ExportFormat::Resolve {
+        request.step = 1;
+    }
     let status = |state, done, total, error: Option<String>, skipped| {
         let status = ExportStatus { state, done, total, output: request.output.clone(), error, skipped };
         *LAST_STATUS.lock().unwrap_or_else(|p| p.into_inner()) = Some(status.clone());
@@ -371,10 +396,16 @@ pub fn run(
             return Ok(None);
         };
         drop(db);
-        let total: usize = parts.iter().map(Part::frames).sum();
-        if total == 0 {
+        if parts.is_empty() {
             return Err("Nothing was captured in that time with those apps.".into());
         }
+        // Frames to encode: all of them for a video, only those a Resolve
+        // timeline can't use in place.
+        let total: usize = parts
+            .iter()
+            .filter(|part| request.format == ExportFormat::Video || encoded_for_resolve(part))
+            .map(Part::frames)
+            .sum();
         status(ExportState::Encoding, 0, total, None, 0);
         let mut last_report = Instant::now();
         let mut on_frames = |done| {
@@ -383,7 +414,10 @@ pub fn run(
                 status(ExportState::Encoding, done, total, None, 0);
             }
         };
-        render(ffmpeg, source, &parts, &output, running, &mut on_frames)
+        match request.format {
+            ExportFormat::Video => render(ffmpeg, source, &parts, &output, running, &mut on_frames, &mut |_, _| {}),
+            ExportFormat::Resolve => resolve_timeline(ffmpeg, source, &parts, &output, running, &mut on_frames),
+        }
     })();
     // Free for the next export before saying this one has ended.
     drop(claim);
@@ -417,7 +451,8 @@ fn partial_path(output: &Path) -> PathBuf {
 }
 
 /// Encode `parts` into `output`. `Ok(Some(n))` once written, with how many
-/// sources ffmpeg could not read; `Ok(None)` if cancelled.
+/// sources ffmpeg could not read; `Ok(None)` if cancelled. `on_part` is told
+/// how many frames each part (by its place in `parts`) put in the video.
 fn render(
     ffmpeg: &Path,
     source: &FrameSource,
@@ -425,12 +460,13 @@ fn render(
     output: &Path,
     running: &Running,
     on_frames: &mut dyn FnMut(usize),
+    on_part: &mut dyn FnMut(usize, usize),
 ) -> Result<Option<usize>, String> {
     let partial = partial_path(output);
     // The screenshot lists for ffmpeg.
     let scratch = std::env::temp_dir().join(format!("timelapse-export-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-    let result = encode(ffmpeg, source, parts, output, &partial, &scratch, running, on_frames);
+    let result = encode(ffmpeg, source, parts, output, &partial, &scratch, running, on_frames, on_part);
     let _ = std::fs::remove_dir_all(&scratch);
     if !matches!(result, Ok(Some(_))) {
         let _ = std::fs::remove_file(&partial);
@@ -448,6 +484,7 @@ fn encode(
     scratch: &Path,
     running: &Running,
     on_frames: &mut dyn FnMut(usize),
+    on_part: &mut dyn FnMut(usize, usize),
 ) -> Result<Option<usize>, String> {
     let mp4 = output
         .extension()
@@ -470,41 +507,45 @@ fn encode(
     let mut frame = vec![0u8; FRAME_BYTES];
     // Numbers the screenshot lists in `scratch`.
     let mut lists = 0;
-    for part in parts.iter().flat_map(|part| current(source, part)) {
-        let part = part?;
-        if running.cancelled.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-        lists += 1;
-        let mut decoder = Process::spawn(decoder_command(ffmpeg, &part, scratch, lists)?, running, false)?;
-        let mut stdout = decoder.child.stdout.take().expect("stdout is piped");
-        loop {
-            match stdout.read_exact(&mut frame) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(format!("Could not read a decoded frame: {e}")),
+    for (i, part) in parts.iter().enumerate() {
+        let before = done;
+        for part in current(source, part) {
+            let part = part?;
+            if running.cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
             }
-            if let Err(e) = sink.write_all(&frame) {
-                if running.cancelled.load(Ordering::Relaxed) {
-                    return Ok(None);
+            lists += 1;
+            let mut decoder = Process::spawn(decoder_command(ffmpeg, &part, scratch, lists)?, running, false)?;
+            let mut stdout = decoder.child.stdout.take().expect("stdout is piped");
+            loop {
+                match stdout.read_exact(&mut frame) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                    Err(e) => return Err(format!("Could not read a decoded frame: {e}")),
                 }
-                drop(sink);
-                let errors = encoder.finish().1;
-                return Err(format!("The encoder stopped: {e}. {errors}").trim().to_string());
+                if let Err(e) = sink.write_all(&frame) {
+                    if running.cancelled.load(Ordering::Relaxed) {
+                        return Ok(None);
+                    }
+                    drop(sink);
+                    let errors = encoder.finish().1;
+                    return Err(format!("The encoder stopped: {e}. {errors}").trim().to_string());
+                }
+                done += 1;
+                on_frames(done);
             }
-            done += 1;
-            on_frames(done);
+            let (ok, errors) = decoder.finish();
+            if running.cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            if !ok {
+                skipped += 1;
+                crate::diagnostics::warn("export", "Could not read a source")
+                    .data(serde_json::json!({ "error": errors.trim() }))
+                    .record();
+            }
         }
-        let (ok, errors) = decoder.finish();
-        if running.cancelled.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-        if !ok {
-            skipped += 1;
-            crate::diagnostics::warn("export", "Could not read a source")
-                .data(serde_json::json!({ "error": errors.trim() }))
-                .record();
-        }
+        on_part(i, done - before);
     }
     drop(sink);
     let (ok, errors) = encoder.finish();
@@ -515,6 +556,92 @@ fn encode(
         return Err(format!("The encoder failed: {}", errors.trim()));
     }
     std::fs::rename(partial, output).map_err(|e| format!("Could not save the export: {e}"))?;
+    Ok(Some(skipped))
+}
+
+/// Whether a Resolve timeline encodes `part` into its media file rather
+/// than using it in place: screenshots, and videos at another rate than the
+/// timeline's, which could only keep one frame per capture with a speed
+/// change on each clip.
+fn encoded_for_resolve(part: &Part) -> bool {
+    match part {
+        Part::Images { .. } => true,
+        Part::Video { fps, .. } => (fps.round() as usize).max(1) != resolve_xml::TIMEBASE,
+    }
+}
+
+/// Write a Resolve timeline of `parts` to `output` (see `resolve_xml`). The
+/// videos at the timeline's rate are used where they are; the rest
+/// (`encoded_for_resolve`) is encoded, in order, into one video in a
+/// "<name> media" folder beside `output`.
+fn resolve_timeline(
+    ffmpeg: &Path,
+    source: &FrameSource,
+    parts: &[Part],
+    output: &Path,
+    running: &Running,
+    on_frames: &mut dyn FnMut(usize),
+) -> Result<Option<usize>, String> {
+    let stem = output.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let media_dir = output.with_file_name(format!("{stem} media"));
+    let media = media_dir.join("screenshots.mov");
+    // How many frames of `media` each part put there, by part.
+    let mut encoded = vec![0; parts.len()];
+    let images: Vec<(usize, Part)> = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| encoded_for_resolve(part))
+        .map(|(i, part)| (i, part.clone()))
+        .collect();
+    let mut skipped = 0;
+    if !images.is_empty() {
+        let made_dir = !media_dir.exists();
+        std::fs::create_dir_all(&media_dir).map_err(|e| format!("Could not make the media folder: {e}"))?;
+        let only: Vec<Part> = images.iter().map(|(_, part)| part.clone()).collect();
+        let result = render(ffmpeg, source, &only, &media, running, on_frames, &mut |n, frames| {
+            encoded[images[n].0] = frames;
+        });
+        match result {
+            Ok(Some(n)) => skipped = n,
+            other => {
+                // Only an empty folder this export made; never anything else.
+                if made_dir {
+                    let _ = std::fs::remove_dir(&media_dir);
+                }
+                return other;
+            }
+        }
+    }
+    let media_frames: usize = encoded.iter().sum();
+    let mut clips = Vec::new();
+    let mut offset = 0;
+    for (part, &frames) in parts.iter().zip(&encoded) {
+        match part {
+            Part::Video { path, day, first, count, frames: file_frames, fps, .. } if !encoded_for_resolve(part) => {
+                clips.push(resolve_xml::TimelineClip { path, file_frames: *file_frames, fps: *fps, first: *first, count: *count, day });
+            }
+            Part::Images { day, .. } | Part::Video { day, .. } if frames > 0 => {
+                clips.push(resolve_xml::TimelineClip {
+                    path: &media,
+                    file_frames: media_frames,
+                    fps: resolve_xml::TIMEBASE as f64,
+                    first: offset,
+                    count: frames,
+                    day,
+                });
+                offset += frames;
+            }
+            _ => {}
+        }
+    }
+    let xml = resolve_xml::timeline(&stem, WIDTH, HEIGHT, &clips);
+    let partial = partial_path(output);
+    std::fs::write(&partial, xml)
+        .and_then(|()| std::fs::rename(&partial, output))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            format!("Could not save the timeline: {e}")
+        })?;
     Ok(Some(skipped))
 }
 
@@ -649,7 +776,7 @@ mod tests {
     use super::*;
 
     fn video(first: usize, count: usize) -> (String, Clip) {
-        ("d".into(), Clip::Video { path: PathBuf::from("v.mov"), first, count, fps: 15.0 })
+        ("d".into(), Clip::Video { path: PathBuf::from("v.mov"), first, count, frames: 100, fps: 15.0 })
     }
 
     fn shots(index: usize, names: &[&str]) -> (String, Clip) {
@@ -668,12 +795,20 @@ mod tests {
             vec![
                 images(0, 2, &["a", "c"]),
                 // Sequence positions 3-7: keep 4 and 6, frames 11 and 13.
-                Part::Video { path: PathBuf::from("v.mov"), first: 11, count: 4, step: 2, fps: 15.0 },
+                Part::Video { path: PathBuf::from("v.mov"), day: "d".into(), first: 11, count: 4, step: 2, frames: 100, fps: 15.0 },
                 // Positions 8 and 9: keep 8.
                 images(20, 2, &["d"]),
             ]
         );
         assert_eq!(parts.iter().map(Part::frames).sum::<usize>(), 5);
+    }
+
+    #[test]
+    fn a_resolve_timeline_encodes_videos_at_another_rate() {
+        let at = |fps: f64| Part::Video { path: PathBuf::from("v.mov"), day: "d".into(), first: 0, count: 1, step: 1, frames: 1, fps };
+        assert!(!encoded_for_resolve(&at(15.0)));
+        assert!(encoded_for_resolve(&at(29.97)));
+        assert!(encoded_for_resolve(&images(0, 1, &["a"])));
     }
 
     #[test]
@@ -717,12 +852,14 @@ mod tests {
         std::fs::File::options().write(true).open(path).unwrap().set_modified(local.into()).unwrap();
     }
 
-    #[test]
-    fn exports_a_time_window_from_video_and_screenshots() {
+    /// Exports share one claim, so the tests that run one take turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// A library with an hourly video of 30 frames at 09:00 (09:00:00 to
+    /// 09:00:29, as estimated from its name) and three screenshots at 10:00.
+    fn small_library() -> (tempfile::TempDir, tempfile::TempDir, FrameSource) {
         let library = tempfile::TempDir::new().unwrap();
         let root = library.path();
-        // 09:00 is an hourly video of 30 frames (09:00:00 to 09:00:29, as
-        // estimated from its name); 10:00 is still three screenshots.
         let video = root.join("2026-10-04--09-00-00--hourly.mov");
         ffmpeg(&["-f", "lavfi", "-i", "testsrc=size=320x200:rate=15", "-frames:v", "30", "-c:v", "libx264", "-pix_fmt", "yuv420p", video.to_str().unwrap()]);
         let day = root.join("2026-10-04");
@@ -734,6 +871,21 @@ mod tests {
         }
         let cache = tempfile::TempDir::new().unwrap();
         let source = FrameSource::new(root.to_path_buf(), cache.path().to_path_buf(), u64::MAX, frame_source::Tools::new("ffmpeg")).unwrap();
+        (library, cache, source)
+    }
+
+    fn frame_count(video: &Path) -> usize {
+        let packets = ffmpeg(&["-i", video.to_str().unwrap(), "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"]);
+        String::from_utf8_lossy(&packets.stdout).lines().filter(|l| !l.starts_with('#')).count()
+    }
+
+    #[test]
+    fn exports_a_time_window_from_video_and_screenshots() {
+        let _turn = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let (library, _cache, source) = small_library();
+        let root = library.path();
+        let day = root.join("2026-10-04");
+        let video = root.join("2026-10-04--09-00-00--hourly.mov");
         let out_dir = tempfile::TempDir::new().unwrap();
         let output = out_dir.path().join("export.mov");
         let request = ExportRequest {
@@ -742,6 +894,7 @@ mod tests {
             apps: Vec::new(),
             step: 2,
             output: output.to_string_lossy().into_owned(),
+            format: ExportFormat::Video,
         };
         let statuses = Mutex::new(Vec::new());
         // Only one export at a time. (One test, as the claim is global.)
@@ -756,14 +909,48 @@ mod tests {
         // Video frames 10-29 and screenshots 1-2: 22 frames, every 2nd kept.
         let encoding = statuses.iter().find(|s| s.state == ExportState::Encoding).unwrap();
         assert_eq!(encoding.total, 11);
-        let packets = ffmpeg(&["-i", output.to_str().unwrap(), "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"]);
-        let frames = String::from_utf8_lossy(&packets.stdout).lines().filter(|l| !l.starts_with('#')).count();
-        assert_eq!(frames, 11);
+        assert_eq!(frame_count(&output), 11);
         assert!(!partial_path(&output).exists());
         // Nothing in the library was touched.
         assert_eq!(std::fs::read_dir(&day).unwrap().count(), 3);
         assert!(video.exists());
         // The next export may start.
         drop(claim().unwrap());
+    }
+
+    #[test]
+    fn a_resolve_timeline_uses_videos_in_place_and_encodes_only_screenshots() {
+        let _turn = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let (library, _cache, source) = small_library();
+        let root = library.path();
+        let out_dir = tempfile::TempDir::new().unwrap();
+        let output = out_dir.path().join("Blender.xml");
+        let request = ExportRequest {
+            start: "2026-10-04T09:00:10".into(),
+            end: "2026-10-04T10:00:02".into(),
+            apps: Vec::new(),
+            // Ignored: a timeline keeps every frame.
+            step: 4,
+            output: output.to_string_lossy().into_owned(),
+            format: ExportFormat::Resolve,
+        };
+        let statuses = Mutex::new(Vec::new());
+        run(claim().unwrap(), root, Path::new("ffmpeg"), &source, request, &|s| statuses.lock().unwrap().push(s.clone()));
+
+        let statuses = statuses.into_inner().unwrap();
+        let last = statuses.last().unwrap();
+        assert_eq!(last.state, ExportState::Done, "{:?}", last.error);
+        // Only the two screenshots are encoded.
+        assert_eq!(statuses.iter().find(|s| s.state == ExportState::Encoding).unwrap().total, 2);
+        let media = out_dir.path().join("Blender media/screenshots.mov");
+        assert_eq!(frame_count(&media), 2);
+        let xml = std::fs::read_to_string(&output).unwrap();
+        // Video frames 10-29 straight from the library, then the screenshots.
+        assert!(xml.contains("<start>0</start><end>20</end><in>10</in><out>30</out>"), "{xml}");
+        assert!(xml.contains("<start>20</start><end>22</end><in>0</in><out>2</out>"), "{xml}");
+        assert!(xml.contains("2026-10-04--09-00-00--hourly.mov</pathurl>"));
+        assert!(xml.contains("screenshots.mov</pathurl>"));
+        assert!(!partial_path(&output).exists());
+        assert!(!partial_path(&media).exists());
     }
 }

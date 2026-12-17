@@ -47,6 +47,7 @@ describe('ExportDialog', () => {
           apps: ['Blender'],
           step: 4,
           output: '/Users/me/Movies/Blender.mov',
+          format: 'video',
         },
       }),
     );
@@ -87,7 +88,34 @@ describe('ExportDialog', () => {
 
     expect(await screen.findByText('No app was recorded on these days.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Export…' }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('choose_export_file', { name: expect.stringMatching(/^Timelapse /) }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('choose_export_file', { name: expect.stringMatching(/^Timelapse .*\.mov$/), timeline: false }));
     expect(invoke).not.toHaveBeenCalledWith('start_export', expect.anything());
+  });
+
+  it('exports a Resolve timeline at full speed, named .xml', async () => {
+    answer((cmd) => {
+      switch (cmd) {
+        case 'get_export_apps':
+          return [{ name: 'Blender', frames: 7200 }];
+        case 'choose_export_file':
+          return '/Users/me/Movies/Blender.xml';
+        default:
+          return null;
+      }
+    });
+    render(<ExportDialog firstDay={null} onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Blender/ }));
+    fireEvent.click(screen.getByRole('button', { name: '1 min' }));
+    fireEvent.click(screen.getByRole('button', { name: 'DaVinci Resolve timeline' }));
+    expect(screen.queryByRole('group', { name: 'Speed' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Export…' }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('start_export', {
+        request: expect.objectContaining({ apps: ['Blender'], step: 1, format: 'resolve', output: '/Users/me/Movies/Blender.xml' }),
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith('choose_export_file', { name: expect.stringMatching(/^Blender .*\.xml$/), timeline: true });
   });
 });
