@@ -4,6 +4,8 @@ import "./App.css";
 import { AppPicker } from "./AppPicker";
 import { nextInRanges } from "./apps";
 import { DayPicker } from "./DayPicker";
+import { ExportDialog } from "./ExportDialog";
+import { onOpenExport } from "./exportTimelapse";
 import { frameUrl, getFrameTime, type FrameRange, type FrameTime, type VideoSpan } from "./frames";
 import { useDayApps } from "./hooks/useDayApps";
 import { useDayVideos } from "./hooks/useDayVideos";
@@ -23,6 +25,7 @@ import {
 import { inRanges, usePendingFrames } from "./hooks/usePendingFrames";
 import { usePlayback } from "./hooks/usePlayback";
 import { useSettings } from "./hooks/useSettings";
+import { useTauriEvent } from "./hooks/useTauriEvent";
 import { useTimeout } from "./hooks/useTimeout";
 import { OtherDays } from "./OtherDays";
 import { PendingStretches } from "./PendingStretches";
@@ -86,6 +89,9 @@ export function App({
   const [jumpToFirstMatch, setJumpToFirstMatch] = React.useState<string | null>(null);
   const findInput = React.useRef<HTMLInputElement>(null);
   const installedUpdate = useInstalledUpdate();
+  // File → Export Timelapse… (⌘E) opens the export dialog.
+  const [exporting, setExporting] = React.useState(false);
+  useTauriEvent(onOpenExport, () => setExporting(true), "the export menu item");
 
   // App filter: playback keeps to the stretches where this app was in front.
   // It stays picked across days.
@@ -168,7 +174,7 @@ export function App({
 
   // ⌘F / Ctrl+F jumps to the find bar.
   useEventListener("keydown", (e) => {
-    if (e.key.toLowerCase() !== "f" || !(e.metaKey || e.ctrlKey)) return;
+    if (exporting || e.key.toLowerCase() !== "f" || !(e.metaKey || e.ctrlKey)) return;
     e.preventDefault();
     findInput.current?.focus();
     findInput.current?.select();
@@ -178,6 +184,8 @@ export function App({
   // to the previous/next day.
   useEventListener("keydown", (e) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    // The export dialog covers the viewer and keeps its keys.
+    if (exporting) return;
     // An open dropdown keeps its keys; a closed one, which ignores ←/→,
     // passes them on. ⌘←/⌘→ always change the day.
     const inOpenList = e.target instanceof Element && e.target.closest('[role="listbox"]');
@@ -634,6 +642,7 @@ export function App({
           </div>
         </div>
       </div>
+      {exporting && <ExportDialog firstDay={days[0] ?? null} onClose={(): void => setExporting(false)} />}
     </main>
   );
 }

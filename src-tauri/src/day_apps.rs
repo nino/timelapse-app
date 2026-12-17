@@ -181,7 +181,7 @@ impl Names {
 /// that is within a letter (two for longer names) and no other is as close;
 /// or the only one it ends, as the menu bar shortens `Google Chrome` to
 /// `Chrome`.
-fn snap<'a>(read: &'a str, known: &'a [String]) -> Option<&'a str> {
+pub(crate) fn snap<'a>(read: &'a str, known: &'a [String]) -> Option<&'a str> {
     if known.iter().any(|name| name == read) {
         return Some(read);
     }

@@ -9,7 +9,7 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use frame_source::{
-    FrameRange, FrameSource, PackKind, PreviewJob, PreviewStore, Source, Tools, VideoSpan,
+    Clip, FrameRange, FrameSource, PackKind, PreviewJob, PreviewStore, Source, Tools, VideoSpan,
     CHUNK_FRAMES, READ_AHEAD_FRAMES,
 };
 use tempfile::TempDir;
@@ -1018,4 +1018,41 @@ fn a_kept_plan_follows_conversion_of_an_hour() {
     let day = source.day("2026-10-04").unwrap();
     assert_eq!((day.frame_count, day.source), (4, Source::Mixed));
     assert_eq!(source.frame("2026-10-04", 3).unwrap().bytes, b"ten");
+}
+
+#[test]
+fn says_where_ranges_of_a_day_are_stored_and_finds_frames_by_time() {
+    let lib = Library::new();
+    let root = lib.root.path();
+    let day_dir = root.join("2026-10-04");
+    fs::create_dir(&day_dir).unwrap();
+    make_video(&root.join("2026-10-04--09-00-00--hourly.mov"), 4, 0);
+    write_shot(&day_dir, "07201.png", b"a", "2026-10-04 10:00:00");
+    write_shot(&day_dir, "07202.png", b"b", "2026-10-04 10:00:01");
+    write_shot(&day_dir, "07203.png", b"c", "2026-10-04 10:00:02");
+    let source = lib.source(u64::MAX);
+
+    let clips = source
+        .clips("2026-10-04", &[FrameRange { start: 1, end: 3 }, FrameRange { start: 3, end: 6 }, FrameRange { start: 6, end: 99 }])
+        .unwrap();
+    assert_eq!(
+        clips,
+        vec![
+            Clip::Video { path: root.join("2026-10-04--09-00-00--hourly.mov"), first: 1, count: 2, fps: 15.0 },
+            Clip::Video { path: root.join("2026-10-04--09-00-00--hourly.mov"), first: 3, count: 1, fps: 15.0 },
+            Clip::Screenshots { index: 4, paths: vec![day_dir.join("07201.png"), day_dir.join("07202.png")] },
+            Clip::Screenshots { index: 6, paths: vec![day_dir.join("07203.png")] },
+        ]
+    );
+
+    let at = |time: &str| {
+        let time = chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S").unwrap();
+        source.index_at_time("2026-10-04", time).unwrap()
+    };
+    // The video's frames are estimated at one a second from 09:00:00.
+    assert_eq!(at("2026-10-04 00:00:00"), Some(0));
+    assert_eq!(at("2026-10-04 09:00:02"), Some(2));
+    assert_eq!(at("2026-10-04 09:30:00"), Some(4));
+    assert_eq!(at("2026-10-04 10:00:01"), Some(5));
+    assert_eq!(at("2026-10-04 23:00:00"), Some(7));
 }

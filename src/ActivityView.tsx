@@ -25,7 +25,7 @@ import { sendFeedback, type FeedbackKind } from "./feedback";
 import { useActivity } from "./hooks/useActivity";
 import { useRemainingWork } from "./hooks/useRemainingWork";
 import { SegmentedControl } from "./SegmentedControl";
-import { fieldFrame, focusRing } from "./ui";
+import { fieldFrame, focusRing, plainButton, primaryButton } from "./ui";
 
 /** The Activity window (Window → Activity): what capture, video conversion and OCR are doing. */
 export function ActivityView(): React.ReactNode {
@@ -228,8 +228,6 @@ function boostLabel(minutes: number): string {
 
 const BOOST_OPTIONS = BOOST_MINUTES.map((m): { value: number; label: string } => ({ value: m, label: boostLabel(m) }));
 
-const primaryButton = `rounded-xl bg-primary px-3 py-1 font-medium text-primary-fg transition-colors hover:bg-primary/90 disabled:opacity-50 ${focusRing}`;
-const plainButton = `rounded-xl border border-border bg-card px-3 py-1 font-medium transition-colors hover:bg-muted disabled:opacity-50 ${focusRing}`;
 
 /**
  * Whether the Mac is on AC power, and the boost and low-power controls, in

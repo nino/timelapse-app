@@ -19,6 +19,7 @@ mod database;
 mod day_apps;
 mod day_status;
 mod diagnostics;
+mod export;
 mod frame_scheme;
 mod media;
 mod menu_app;
@@ -216,6 +217,73 @@ async fn get_day_apps(
         day_apps::day_apps(db.as_deref(), &source, &date)
     })
     .await
+}
+
+/// The apps in front on the days from `start` to `end`, for the export
+/// dialog's app list.
+#[tauri::command]
+async fn get_export_apps(start: String, end: String) -> Result<Vec<export::ExportApp>, String> {
+    let timelapse_root = paths::timelapse_root().ok_or("Unable to find home directory")?;
+    run_blocking(move || {
+        let db = library_db(&timelapse_root)?;
+        export::apps_between(db.as_deref(), &start, &end)
+    })
+    .await
+}
+
+/// Ask where to save an export, in a sheet on `window`, starting in
+/// Movies. `None` if cancelled.
+#[tauri::command]
+async fn choose_export_file(window: tauri::WebviewWindow, name: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Export Timelapse")
+        .set_file_name(name)
+        .add_filter("Movie", &["mov", "mp4"]);
+    if let Some(movies) = dirs::video_dir() {
+        dialog = dialog.set_directory(movies);
+    }
+    run_blocking(move || {
+        Ok(dialog
+            .blocking_save_file()
+            .and_then(|path| path.into_path().ok())
+            .map(|path| path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+/// Start exporting a timelapse (see `export`). Progress comes as
+/// `export-progress` events; fails at once if an export is running.
+#[tauri::command]
+fn start_export(app: AppHandle, source: State<'_, FrameSourceState>, request: export::ExportRequest) -> Result<(), String> {
+    let timelapse_root = paths::timelapse_root().ok_or("Unable to find home directory")?;
+    let claim = export::claim()?;
+    let source = Arc::clone(source.inner());
+    std::thread::Builder::new()
+        .name("export".into())
+        .spawn(move || {
+            let report = |status: &export::ExportStatus| {
+                let _ = app.emit_to(windows::MAIN_WINDOW, "export-progress", status);
+            };
+            export::run(claim, &timelapse_root, &paths::ffmpeg(), &source, request, &report);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Stop the running export and delete what it had written.
+#[tauri::command]
+fn cancel_export() {
+    export::cancel_running();
+}
+
+/// Where the running or last export is, for a dialog opened after it began.
+#[tauri::command]
+fn get_export_status() -> Option<export::ExportStatus> {
+    export::last_status()
 }
 
 /// What capture, conversion and OCR are doing right now. It only reads
@@ -447,6 +515,7 @@ fn set_viewer_position(position: ViewerPosition, state: State<'_, AppStateStore>
 /// state is otherwise written a second after the last change.
 pub(crate) fn before_quit<R: Runtime>(app: &AppHandle<R>) {
     converter::kill_running_encode();
+    export::cancel_running_and_wait(std::time::Duration::from_secs(2));
     frame_source::previews::kill_running_build();
     if let Some(state) = app.try_state::<AppStateStore>() {
         state.save_now();
@@ -731,6 +800,11 @@ pub fn run() {
             get_day_previews,
             search::search_ocr_day,
             get_day_apps,
+            get_export_apps,
+            choose_export_file,
+            start_export,
+            cancel_export,
+            get_export_status,
             search::get_match_lines,
             search::count_ocr_matches,
             search::get_ocr_version,

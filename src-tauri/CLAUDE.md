@@ -17,6 +17,7 @@ Each module's `//!` doc comment says how it works; this file is the map and the 
 - `previews.rs` — builds the packs old videos lack, one at a time at background priority and only while conversion may run: the open day first, outward from the viewer, then the rest of the library until the store is nearly full.
 - `day_status.rs` — how far OCR and video conversion have got with each day (not started, partly done, done), for the day picker, and how many days and frames each has left, for the Activity window; from directory listings, `ocr_progress` and OCR's own count of video-only days, never by probing a video.
 - `day_apps.rs` — which app was in front across a day (recorded window, else the OCR'd menu bar), as scrubber stretches for the app filter.
+- `export.rs` — File → Export Timelapse…: plans a span of days (time window, app filter) into a list of source parts (`FrameSource::clips`), then decodes each with ffmpeg and pipes the frames into one encoder. Only ever reads the library, and refuses to write into it.
 - `activity.rs`, `boost.rs` — what the Activity window shows, and Boost / Low power mode, which change how hard conversion and OCR may work.
 - `backlog.rs` — logs once an hour how far behind OCR and video conversion are (frames left, age of the oldest screenshot each still has to do).
 - `scrub_log.rs` — one "Scrub" row per stretch of scrubbing or playback: per step of serving a frame (listing the day, reading the PNG, decoding video, the time lookup) and until the page has it on screen, the 50th/90th percentile and longest time.

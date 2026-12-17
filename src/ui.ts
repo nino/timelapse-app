@@ -27,3 +27,9 @@ export const menuPanel =
  * the 1px border and 4px padding.
  */
 export const menuItem = "flex h-7 cursor-default items-center gap-1.5 rounded-[11px] select-none";
+
+/** A button for the main action of a card or dialog. */
+export const primaryButton = `rounded-xl bg-primary px-3 py-1 font-medium text-primary-fg transition-colors hover:bg-primary/90 disabled:opacity-50 ${focusRing}`;
+
+/** Any other button in a card or dialog. */
+export const plainButton = `rounded-xl border border-border bg-card px-3 py-1 font-medium transition-colors hover:bg-muted disabled:opacity-50 ${focusRing}`;
