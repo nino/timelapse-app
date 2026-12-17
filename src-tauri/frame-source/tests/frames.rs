@@ -1038,8 +1038,8 @@ fn says_where_ranges_of_a_day_are_stored_and_finds_frames_by_time() {
     assert_eq!(
         clips,
         vec![
-            Clip::Video { path: root.join("2026-10-04--09-00-00--hourly.mov"), first: 1, count: 2, fps: 15.0 },
-            Clip::Video { path: root.join("2026-10-04--09-00-00--hourly.mov"), first: 3, count: 1, fps: 15.0 },
+            Clip::Video { path: root.join("2026-10-04--09-00-00--hourly.mov"), first: 1, count: 2, frames: 4, fps: 15.0 },
+            Clip::Video { path: root.join("2026-10-04--09-00-00--hourly.mov"), first: 3, count: 1, frames: 4, fps: 15.0 },
             Clip::Screenshots { index: 4, paths: vec![day_dir.join("07201.png"), day_dir.join("07202.png")] },
             Clip::Screenshots { index: 6, paths: vec![day_dir.join("07203.png")] },
         ]

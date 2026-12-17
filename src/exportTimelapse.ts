@@ -28,10 +28,22 @@ export type ExportRequest = {
   end: string;
   /** Empty for every app. */
   apps: Array<string>;
-  /** Keep every `step`-th frame. */
+  /** Keep every `step`-th frame. A Resolve timeline keeps them all. */
   step: number;
   output: string;
+  format: ExportFormat;
 };
+
+/**
+ * One video, or a DaVinci Resolve timeline (FCP 7 XML) that uses the
+ * library's videos where they are. Mirrors `ExportFormat` in Rust.
+ */
+export type ExportFormat = "video" | "resolve";
+
+export const FORMATS: Array<{ value: ExportFormat; label: string }> = [
+  { value: "video", label: "Video" },
+  { value: "resolve", label: "DaVinci Resolve timeline" },
+];
 
 /** Frames per second of an exported video, as of the converter's. */
 export const EXPORT_FPS = 15;
@@ -50,8 +62,8 @@ export function getExportApps(start: string, end: string): Promise<Array<ExportA
 }
 
 /** Ask where to save the export; null if cancelled. */
-export function chooseExportFile(name: string): Promise<string | null> {
-  return invoke<string | null>("choose_export_file", { name });
+export function chooseExportFile(name: string, format: ExportFormat): Promise<string | null> {
+  return invoke<string | null>("choose_export_file", { name, timeline: format === "resolve" });
 }
 
 export function startExport(request: ExportRequest): Promise<void> {
@@ -146,13 +158,13 @@ export function presetRange(
 }
 
 /** "Blender 2026-01-01 to 2026-12-17.mov", for the save dialog. */
-export function suggestedName(apps: Array<string>, start: string, end: string): string {
+export function suggestedName(apps: Array<string>, start: string, end: string, format: ExportFormat = "video"): string {
   const what = apps.length === 0 ? "Timelapse" : apps.length === 1 ? apps[0] : `${apps[0]} and ${apps.length - 1} more`;
   const from = start.slice(0, 10);
   // The end is exclusive: a span ending at midnight ends the day before.
   const last = end.slice(11) === "00:00" ? previousDay(end.slice(0, 10)) : end.slice(0, 10);
   const days = from === last ? from : `${from} to ${last}`;
-  return `${what} ${days}.mov`.replace(/[/:]/g, "-");
+  return `${what} ${days}.${format === "resolve" ? "xml" : "mov"}`.replace(/[/:]/g, "-");
 }
 
 function previousDay(day: string): string {

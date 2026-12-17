@@ -29,6 +29,7 @@ mod ocr_readahead;
 mod ocr_tiles;
 mod paths;
 mod previews;
+mod resolve_xml;
 mod scrub_log;
 mod search;
 mod settings;
@@ -231,18 +232,23 @@ async fn get_export_apps(start: String, end: String) -> Result<Vec<export::Expor
     .await
 }
 
-/// Ask where to save an export, in a sheet on `window`, starting in
-/// Movies. `None` if cancelled.
+/// Ask where to save an export (a movie, or a Resolve timeline if
+/// `timeline`), in a sheet on `window`, starting in Movies. `None` if
+/// cancelled.
 #[tauri::command]
-async fn choose_export_file(window: tauri::WebviewWindow, name: String) -> Result<Option<String>, String> {
+async fn choose_export_file(window: tauri::WebviewWindow, name: String, timeline: bool) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let mut dialog = window
         .dialog()
         .file()
         .set_parent(&window)
         .set_title("Export Timelapse")
-        .set_file_name(name)
-        .add_filter("Movie", &["mov", "mp4"]);
+        .set_file_name(name);
+    dialog = if timeline {
+        dialog.add_filter("DaVinci Resolve timeline (FCP 7 XML)", &["xml"])
+    } else {
+        dialog.add_filter("Movie", &["mov", "mp4"])
+    };
     if let Some(movies) = dirs::video_dir() {
         dialog = dialog.set_directory(movies);
     }

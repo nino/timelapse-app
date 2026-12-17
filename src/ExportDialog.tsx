@@ -15,10 +15,12 @@ import {
   onExportProgress,
   presetRange,
   PRESETS,
+  FORMATS,
   SPEEDS,
   startExport,
   suggestedName,
   videoSeconds,
+  type ExportFormat,
   type ExportStatus,
   type RangePreset,
 } from "./exportTimelapse";
@@ -48,6 +50,7 @@ export function ExportDialog({
   const [apps, setApps] = React.useState<Array<string>>([]);
   const [filter, setFilter] = React.useState("");
   const [step, setStep] = React.useState(1);
+  const [format, setFormat] = React.useState<ExportFormat>("video");
   const [status, setStatus] = React.useState<ExportStatus | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -79,9 +82,9 @@ export function ExportDialog({
   const exportVideo = async (): Promise<void> => {
     setError(null);
     try {
-      const output = await chooseExportFile(suggestedName(apps, range.start, range.end));
+      const output = await chooseExportFile(suggestedName(apps, range.start, range.end, format), format);
       if (output === null) return;
-      await startExport({ start: range.start, end: range.end, apps, step, output });
+      await startExport({ start: range.start, end: range.end, apps, step: format === "video" ? step : 1, output, format });
     } catch (e) {
       setError(ensureError(e).message);
     }
@@ -179,14 +182,27 @@ export function ExportDialog({
               </section>
 
               <section className="flex flex-col gap-2">
-                <h3 className="font-medium">Each second of video shows</h3>
-                <SegmentedControl label="Speed" options={SPEEDS} value={step} onChange={setStep} />
-                {apps.length > 0 && (
-                  <p className="text-muted-fg">
-                    About {formatFrames(chosenFrames)} in front, so about {formatLength(videoSeconds(chosenFrames, step))} of video.
-                  </p>
-                )}
+                <h3 className="font-medium">Export as</h3>
+                <SegmentedControl label="Export as" options={FORMATS} value={format} onChange={setFormat} />
               </section>
+
+              {format === "video" ? (
+                <section className="flex flex-col gap-2">
+                  <h3 className="font-medium">Each second of video shows</h3>
+                  <SegmentedControl label="Speed" options={SPEEDS} value={step} onChange={setStep} />
+                  {apps.length > 0 && (
+                    <p className="text-muted-fg">
+                      About {formatFrames(chosenFrames)} in front, so about {formatLength(videoSeconds(chosenFrames, step))} of video.
+                    </p>
+                  )}
+                </section>
+              ) : (
+                <p className="text-muted-fg">
+                  A timeline at 15 fps, one frame per second captured, with a marker at each day; set the speed in Resolve.
+                  Its clips play the videos in your timelapse library where they are, so nothing is copied; screenshots
+                  not yet converted are encoded into a media folder beside it.
+                </p>
+              )}
 
               {(error ?? status?.error) && <p className="text-danger">{error ?? status?.error}</p>}
               <div className="flex justify-end gap-2">
@@ -235,6 +251,7 @@ function Progress({ status, onDone }: { status: ExportStatus; onDone: () => void
       <>
         <p>
           Saved to <span className="break-all font-medium select-text">{status.output}</span>.
+          {status.output.toLowerCase().endsWith(".xml") && " In Resolve, open it with File → Import → Timeline…"}
           {status.skipped > 0 && ` ${status.skipped} source files could not be read and were left out.`}
         </p>
         <div className="flex justify-end">

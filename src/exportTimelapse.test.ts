@@ -26,6 +26,7 @@ describe('suggestedName', () => {
       'Blender and 2 more 2026-12-17.mov',
     );
     expect(suggestedName(['A/B'], '2026-12-17T09:00', '2026-12-17T17:00')).toBe('A-B 2026-12-17.mov');
+    expect(suggestedName([], '2026-12-17T09:00', '2026-12-17T17:00', 'resolve')).toBe('Timelapse 2026-12-17.xml');
   });
 });
 

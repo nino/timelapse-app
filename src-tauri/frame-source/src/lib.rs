@@ -126,11 +126,12 @@ pub enum Clip {
     /// Screenshots, one frame each, in order; the first is frame `index` of
     /// the day.
     Screenshots { index: usize, paths: Vec<PathBuf> },
-    /// Frames `first..first + count` of a video.
+    /// Frames `first..first + count` of a video of `frames` frames.
     Video {
         path: PathBuf,
         first: usize,
         count: usize,
+        frames: usize,
         fps: f64,
     },
 }
@@ -802,6 +803,7 @@ impl FrameSource {
                         path: file.path.clone(),
                         first,
                         count,
+                        frames: info.frame_count,
                         fps: info.fps,
                     }),
                 }
