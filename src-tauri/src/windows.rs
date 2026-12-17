@@ -15,6 +15,9 @@ pub(crate) const ACTIVITY_WINDOW: &str = "activity";
 pub(crate) const SETTINGS_WINDOW: &str = "settings";
 /// Label of the About window, and id of the menu item that opens it.
 pub(crate) const ABOUT_WINDOW: &str = "about";
+/// Id of the "Export Timelapse…" menu item, and the event it sends the main
+/// window to open the export dialog.
+pub(crate) const EXPORT: &str = "export-open";
 /// Id of the "Check for Updates…" menu item.
 pub(crate) const CHECK_FOR_UPDATES: &str = "check-for-updates";
 
@@ -24,6 +27,7 @@ pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         ACTIVITY_WINDOW => toggle_activity_window(app),
         SETTINGS_WINDOW => show_settings_window(app, Opening::Asked),
         ABOUT_WINDOW => show_about_window(app),
+        EXPORT => open_export_dialog(app),
         CHECK_FOR_UPDATES => {
             updater::check_from_menu(app.clone());
             Ok(())
@@ -170,8 +174,8 @@ enum Opening {
 }
 
 /// The standard menu bar, with "Check for Updates…" and "Settings…" (⌘,)
-/// under About in the app menu, and "Activity" (⌥⌘A) added to the Window
-/// menu. About opens the app's own About window, which has the change log,
+/// under About in the app menu, "Export Timelapse…" (⌘E) at the top of the
+/// File menu, and "Activity" (⌥⌘A) added to the Window menu. About opens the app's own About window, which has the change log,
 /// instead of the standard About panel.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -197,6 +201,13 @@ pub(crate) fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>>
             3,
         )?;
     }
+    // The File menu comes second.
+    if let Some(MenuItemKind::Submenu(file)) = menu.items()?.get(1) {
+        if file.text()? == "File" {
+            file.insert(&MenuItem::with_id(app, EXPORT, "Export Timelapse…", true, Some("CmdOrCtrl+E"))?, 0)?;
+            file.insert(&PredefinedMenuItem::separator(app)?, 1)?;
+        }
+    }
     if let Some(MenuItemKind::Submenu(window)) = menu.get(WINDOW_SUBMENU_ID) {
         window.append(&PredefinedMenuItem::separator(app)?)?;
         window.append(&MenuItem::with_id(
@@ -208,6 +219,18 @@ pub(crate) fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>>
         )?)?;
     }
     Ok(menu)
+}
+
+/// Bring the main window to the front and have it open the export dialog.
+fn open_export_dialog<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    use tauri::Emitter;
+    let Some(main) = app.get_webview_window(MAIN_WINDOW) else {
+        return Ok(());
+    };
+    main.unminimize()?;
+    main.show()?;
+    main.set_focus()?;
+    main.emit_to(MAIN_WINDOW, EXPORT, ())
 }
 
 /// Bring the Settings window to the front, opening it if it isn't open. Like

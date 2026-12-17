@@ -118,6 +118,23 @@ pub struct PendingFrames {
     pub undecoded: Vec<FrameRange>,
 }
 
+/// Where a stretch of a day's frames is stored, for work that reads the
+/// files itself instead of asking for frames one at a time (the export).
+/// `FrameSource::clips` gives them in day order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Clip {
+    /// Screenshots, one frame each, in order; the first is frame `index` of
+    /// the day.
+    Screenshots { index: usize, paths: Vec<PathBuf> },
+    /// Frames `first..first + count` of a video.
+    Video {
+        path: PathBuf,
+        first: usize,
+        count: usize,
+        fps: f64,
+    },
+}
+
 /// A stretch of a day that one video holds, frame for frame, for a player
 /// that reads the video file itself (the viewer's beta video player): frame
 /// `start + n` of the day is frame `n` of `file`.
@@ -753,6 +770,73 @@ impl FrameSource {
             frame_count: offset,
             spans,
         })
+    }
+
+    /// Where the frames of `ranges` (day-wide indices, in order and not
+    /// overlapping) are stored, in day order: a clip per run of screenshots
+    /// from one hour or per stretch of one video. A range past the day's end
+    /// is cut short.
+    pub fn clips(&self, date: &str, ranges: &[FrameRange]) -> Result<Vec<Clip>, Error> {
+        let segments = self.plan(parse_date(date)?)?;
+        let mut clips = Vec::new();
+        let mut offset = 0;
+        for segment in segments.iter() {
+            let len = segment.len();
+            for range in ranges {
+                let start = range.start.max(offset);
+                let end = range.end.min(offset + len);
+                if start >= end {
+                    continue;
+                }
+                let (first, count) = (start - offset, end - start);
+                match segment {
+                    Segment::Screenshots { shots, range: shot_range } => {
+                        let day_dir = self.day_dir(parse_date(date)?);
+                        let at = shot_range.start + first;
+                        clips.push(Clip::Screenshots {
+                            index: start,
+                            paths: shots[at..at + count].iter().map(|shot| day_dir.join(&shot.name)).collect(),
+                        });
+                    }
+                    Segment::Video { file, info } => clips.push(Clip::Video {
+                        path: file.path.clone(),
+                        first,
+                        count,
+                        fps: info.fps,
+                    }),
+                }
+            }
+            offset += len;
+        }
+        Ok(clips)
+    }
+
+    /// The first frame of `date` captured at or after `time` (local), or the
+    /// day's frame count if none was; `None` when the day's frames have no
+    /// known times. Found by bisecting `frame_time`, which assumes frames are
+    /// in capture order, as they are within a day.
+    pub fn index_at_time(&self, date: &str, time: NaiveDateTime) -> Result<Option<usize>, Error> {
+        let count = self.day(date)?.frame_count;
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let Some(at) = self.frame_time(date, middle)? else {
+                return Ok(None);
+            };
+            let Some(at) = at
+                .local_time
+                .get(..19)
+                .and_then(|t| NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M:%S").ok())
+            else {
+                return Ok(None);
+            };
+            if at < time {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(Some(low))
     }
 
     /// Where the library video named `name` is, if `name` is a bare file

@@ -1205,6 +1205,41 @@ impl ScreenshotDatabase {
         rows.collect()
     }
 
+    /// For the days `first..=last`, how many frames each app the capture
+    /// loop recorded was in front for, by app name.
+    pub fn front_app_frames_between(&self, first: &str, last: &str) -> Result<Vec<(String, i64)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT w.app_name, COUNT(*) FROM screenshots s JOIN windows w ON w.id = s.window_id
+             WHERE s.day BETWEEN ?1 AND ?2 GROUP BY w.app_name",
+        )?;
+        let rows = statement.query_map([first, last], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// For the days `first..=last`, how many frames the menu bar named each
+    /// app for, as read: an OCR row stands for the frames up to the day's
+    /// next row (one frame for the day's last row), and rows of frames with
+    /// a recorded window are left out, as `day_apps` lets the window win.
+    /// A day read from video counts positions, not frame numbers, so for
+    /// those days the window check misses; it is an estimate either way.
+    pub fn menu_app_frames_between(&self, first: &str, last: &str) -> Result<Vec<(String, i64)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT menu_app, SUM(COALESCE(span, 1)) FROM (
+                 SELECT day, frame_number, menu_app,
+                        LEAD(frame_number) OVER (PARTITION BY day ORDER BY frame_number)
+                            - frame_number AS span
+                 FROM ocr_frames WHERE day BETWEEN ?1 AND ?2
+             ) o
+             WHERE menu_app IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM screenshots s
+                 WHERE s.day = o.day AND s.frame_number = o.frame_number AND s.window_id IS NOT NULL
+             )
+             GROUP BY menu_app",
+        )?;
+        let rows = statement.query_map([first, last], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
     /// Every app name the capture loop has seen in front, on any day.
     pub fn front_app_names(&self) -> Result<Vec<String>> {
         let mut statement = self.conn.prepare("SELECT DISTINCT app_name FROM windows")?;

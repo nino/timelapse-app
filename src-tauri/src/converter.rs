@@ -103,7 +103,7 @@ const PREVIEWS_DIR: &str = "previews";
 
 /// How the hourly video is scaled and padded; previews start from the same
 /// picture.
-const VIDEO_FILTER: &str = "scale=1800:1124:force_original_aspect_ratio=decrease,\
+pub(crate) const VIDEO_FILTER: &str = "scale=1800:1124:force_original_aspect_ratio=decrease,\
      pad=1800:1124:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p";
 
 /// Decides whether OCR has read every PNG of a batch. A batch is converted

@@ -97,11 +97,12 @@ export function usePlayback({
     "document",
   );
 
-  // Space plays and pauses, except where it types or presses a button.
+  // Space plays and pauses, except where it types or presses a button, or in
+  // a dialog over the viewer.
   useEventListener("keydown", (e) => {
     if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.target instanceof Element) {
-      if (e.target.closest('button, [role="listbox"], [aria-haspopup="listbox"], textarea')) return;
+      if (e.target.closest('button, [role="listbox"], [aria-haspopup="listbox"], textarea, [role="dialog"]')) return;
       if (e.target instanceof HTMLInputElement && e.target.type !== "range") return;
     }
     e.preventDefault();
