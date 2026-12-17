@@ -39,7 +39,7 @@ CI: `.github/workflows/ci.yml` runs on every PR and push to `main`. A Linux job 
 
 ## Releases
 
-`.github/workflows/release.yml` builds, signs, notarises and staples the app and a DMG on every push to `main` and publishes them as their own GitHub release, tagged `v<version>` and marked latest; pushing the `beta` tag publishes a prerelease instead. It follows nino/worktree-manager's release workflow and uses the same secret names. The build is Apple Silicon only. Before building, the job runs `bun test` and `cargo test`, after `bun run fetch:ffmpeg`, because `cargo test` doesn't run Tauri's `beforeBuildCommand`.
+`.github/workflows/release.yml` builds, signs, notarises and staples the app and a DMG on every push to `main` and publishes them as their own GitHub release, tagged `v<version>` and marked latest; pushing the `beta` tag publishes a prerelease instead. It follows nino/worktree-manager's release workflow and uses the same secret names. The build is Apple Silicon only. Before building, the job runs `bun test` and `cargo test`, after `bun run fetch:ffmpeg` (which `cargo test` needs because it doesn't run Tauri's `beforeBuildCommand`) and with that ffmpeg on `PATH`, as in CI, so tests that need ffmpeg run rather than fail or skip.
 
 **PRs never change the version.** Each release to main gets the highest `v*` tag reachable from it plus one patch (`nextVersion` in `scripts/version.ts`), so PRs merged in parallel can't conflict over a version or claim the same one. Only `bun run version:bump major|minor` raises the floor.
 
