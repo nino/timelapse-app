@@ -125,13 +125,21 @@ jobs:
 
       # build.rs refuses to compile without the ffmpeg sidecar, and `cargo test`
       # does not run Tauri's beforeBuildCommand, which is what fetches it for
-      # `tauri build`.
+      # `tauri build`. The tests run `ffmpeg` from PATH (paths::ffmpeg() falls
+      # back to it outside the app bundle), so the sidecar is put on PATH too,
+      # as in CI's macOS job; the runner image has no ffmpeg of its own.
       - name: Fetch the bundled ffmpeg
-        run: bun run fetch:ffmpeg
+        run: |
+          bun run fetch:ffmpeg
+          triple=$(rustc -vV | sed -n 's/^host: //p')
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$PWD/src-tauri/binaries/ffmpeg-$triple" "$RUNNER_TEMP/bin/ffmpeg"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Test
         run: |
           bun test
+          which ffmpeg
           (cd src-tauri && cargo test)
 
       # notarytool wants the App Store Connect key as a file, so the secret has
