@@ -1342,8 +1342,16 @@ fn day_folders(root: &Path) -> std::io::Result<Vec<String>> {
 }
 
 /// The `NNNNN.png` frames in `day_dir` numbered above `done_through`, in order.
+/// A folder that is gone has none: the converter removes empty day folders
+/// (`converter::remove_empty_day_folders`), which can happen between
+/// `day_folders` listing it and this reading it.
 fn frames_after(day_dir: &Path, done_through: u32) -> std::io::Result<Vec<(u32, PathBuf)>> {
-    let mut frames: Vec<(u32, PathBuf)> = std::fs::read_dir(day_dir)?
+    let entries = match std::fs::read_dir(day_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut frames: Vec<(u32, PathBuf)> = entries
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| Some((frame_number(&entry.path())?, entry.path())))
         .filter(|(number, _)| *number > done_through)
@@ -1991,6 +1999,17 @@ mod tests {
         assert_eq!(*asked.borrow(), 1);
         assert_eq!(summary.handled(), FRAMES_PER_POWER_CHECK);
         assert_eq!(library.done_through(DAY_1), Some(FRAMES_PER_POWER_CHECK as u32));
+    }
+
+    #[test]
+    fn a_day_folder_removed_after_listing_has_no_frames() {
+        let temp_dir = TempDir::new().unwrap();
+        // The converter removed it between `day_folders` and this.
+        assert!(frames_after(&temp_dir.path().join(DAY_1), 0).unwrap().is_empty());
+        // Any other failure still fails the pass.
+        let file = temp_dir.path().join("not-a-folder");
+        std::fs::write(&file, b"").unwrap();
+        assert!(frames_after(&file, 0).is_err());
     }
 
     #[test]
