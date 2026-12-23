@@ -83,7 +83,7 @@ describe('useMatchCounts', () => {
     const counts = [{ day: '2026-10-04', count: 2 }];
     mocked(invoke).mockResolvedValueOnce(counts);
     const { result } = renderHook(() => useMatchCounts('cargo', '1'));
-    await waitFor(() => expect(result.current).toEqual(counts));
+    await waitFor(() => expect(result.current).toEqual({ counts, countsLoading: false }));
     expect(invoke).toHaveBeenCalledWith('count_ocr_matches', { query: 'cargo' });
   });
 
@@ -93,23 +93,23 @@ describe('useMatchCounts', () => {
     const { result, rerender } = renderHook(({ query }) => useMatchCounts(query, '1'), {
       initialProps: { query: 'cargo' },
     });
-    await waitFor(() => expect(result.current).toEqual(counts));
+    await waitFor(() => expect(result.current).toEqual({ counts, countsLoading: false }));
 
     let finish: (value: unknown) => void = () => {};
     mocked(invoke).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
     rerender({ query: 'cargo t' });
-    expect(result.current).toEqual(counts);
+    expect(result.current).toEqual({ counts, countsLoading: true });
 
     // A search that finds nothing hides them.
     await act(async () => finish([]));
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ counts: [], countsLoading: false });
 
     // A blank query hides them at once.
     mocked(invoke).mockResolvedValueOnce(counts);
     rerender({ query: 'cargo' });
-    await waitFor(() => expect(result.current).toEqual(counts));
+    await waitFor(() => expect(result.current).toEqual({ counts, countsLoading: false }));
     rerender({ query: '' });
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ counts: [], countsLoading: false });
   });
 });
 

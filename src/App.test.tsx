@@ -75,7 +75,10 @@ function mockSearch(
     matches: q === '' ? [] : q === query && date ? (matches[date] ?? []) : [],
     matchesError: null,
   }));
-  useMatchCounts.mockImplementation((q: string) => (q === query ? counts : []));
+  useMatchCounts.mockImplementation((q: string) => ({
+    counts: q === query ? counts : [],
+    countsLoading: false,
+  }));
 }
 
 /** A match whose OCR'd frame number is its index plus one. */
@@ -786,12 +789,100 @@ describe('App', () => {
       await settleFrameTime();
     });
 
+    it('steps through the matches of every day, stopping at the ends', async () => {
+      mockLibrary({ '2026-10-01': 50, '2026-10-02': 50, '2026-10-03': 50, '2026-10-04': 100 });
+      mockSearch(
+        'cargo',
+        { '2026-10-01': [match(5)], '2026-10-03': [match(7), match(30)], '2026-10-04': [match(20)] },
+        [
+          { day: '2026-10-04', count: 1 },
+          { day: '2026-10-03', count: 2 },
+          { day: '2026-10-01', count: 1 },
+        ],
+      );
+      render(<App />);
+      await search('cargo');
+      const at = (day: string, frame: string): Promise<void> =>
+        waitFor(() => {
+          expect(dayPicker()).toHaveTextContent(day);
+          expect(position()).toBe(frame);
+        });
+      const previous = screen.getByRole('button', { name: 'Previous match on any day' });
+      const next = screen.getByRole('button', { name: 'Next match on any day' });
+
+      // From the live edge: today's match first, then back over the days,
+      // skipping the one without any.
+      expect(next).toBeDisabled();
+      fireEvent.click(previous);
+      await at('2026-10-04', '21 / 100');
+      fireEvent.click(previous);
+      await at('2026-10-03', '31 / 50');
+      fireEvent.click(previous);
+      await at('2026-10-03', '8 / 50');
+      fireEvent.keyDown(findBar(), { key: 'Enter', metaKey: true, shiftKey: true });
+      await at('2026-10-01', '6 / 50');
+      expect(previous).toBeDisabled();
+
+      fireEvent.keyDown(findBar(), { key: 'Enter', metaKey: true });
+      await at('2026-10-03', '8 / 50');
+      fireEvent.click(next);
+      await at('2026-10-03', '31 / 50');
+      fireEvent.click(next);
+      await at('2026-10-04', '21 / 100');
+      expect(next).toBeDisabled();
+      await settleFrameTime();
+    });
+
+    it('does not step past a day whose matches are still loading', async () => {
+      mockLibrary({ '2026-10-02': 50, '2026-10-03': 50, '2026-10-04': 100 });
+      mockSearch('cargo', {}, ['04', '03', '02'].map((d) => ({ day: `2026-10-${d}`, count: 1 })));
+      useDayMatches.mockImplementation((date: string | null) => ({
+        matches: date === '2026-10-04' ? [] : null,
+        matchesError: null,
+      }));
+      render(<App />);
+      await search('cargo');
+      fireEvent.click(screen.getByRole('button', { name: 'Previous match on any day' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous match on any day' }));
+      expect(dayPicker()).toHaveTextContent('2026-10-03');
+      await settleFrameTime();
+    });
+
+    it('keeps focus on the step button while the newest day loads', async () => {
+      mockLibrary({ '2026-10-03': 50, '2026-10-04': 100 });
+      mockSearch('cargo', {}, ['04', '03'].map((d) => ({ day: `2026-10-${d}`, count: 1 })));
+      useDayMatches.mockImplementation((date: string | null) => ({
+        matches: date === '2026-10-03' ? [] : null,
+        matchesError: null,
+      }));
+      render(<App initialPosition={{ day: '2026-10-03', index: 10 }} />);
+      await search('cargo');
+      const next = screen.getByRole('button', { name: 'Next match on any day' });
+      fireEvent.click(next);
+      expect(dayPicker()).toHaveTextContent('2026-10-04');
+      // Disabling it would drop its focus, though the day may have more.
+      expect(next).toBeEnabled();
+      await settleFrameTime();
+    });
+
+    it("does not leave the day by the previous search's days", async () => {
+      mockLibrary({ '2026-10-03': 50, '2026-10-04': 100 });
+      mockSearch('cargo', {});
+      // Still what the search before this one found.
+      useMatchCounts.mockReturnValue({ counts: [{ day: '2026-10-03', count: 1 }], countsLoading: true });
+      render(<App />);
+      await search('cargo');
+      fireEvent.click(screen.getByRole('button', { name: 'Previous match on any day' }));
+      expect(dayPicker()).toHaveTextContent('2026-10-04');
+      await settleFrameTime();
+    });
+
     it('forgets the jump to a first match when another day is picked first', async () => {
       mockLibrary({ '2026-10-02': 50, '2026-10-03': 50, '2026-10-04': 100 });
       // 10-02's matches never arrive while it is selected.
       useOcrVersion.mockReturnValue('1');
       useMatchLines.mockReturnValue(null);
-      useMatchCounts.mockReturnValue([{ day: '2026-10-02', count: 1 }]);
+      useMatchCounts.mockReturnValue({ counts: [{ day: '2026-10-02', count: 1 }], countsLoading: false });
       useDayMatches.mockImplementation(() => ({ matches: null, matchesError: null }));
       render(<App />);
       await search('cargo');

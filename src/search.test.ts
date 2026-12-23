@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'bun:test';
 
-import { nextStop, previousStop, rangeAt, toStops, type DayMatch } from './search';
+import {
+  neighbouringDay,
+  nextStop,
+  previousStop,
+  rangeAt,
+  stopAfter,
+  stopBefore,
+  toStops,
+  type DayMatch,
+} from './search';
 
 function match(index: number, endIndex: number): DayMatch {
   return { index, endIndex, frame: index + 1 };
@@ -42,5 +51,22 @@ describe('stepping', () => {
     expect(previousStop(stops, 15)).toEqual(stops[1]);
     expect(previousStop(stops, 99)).toEqual(stops[1]);
     expect(previousStop([], 3)).toBeNull();
+  });
+
+  it('can stop at the ends instead', () => {
+    expect(stopAfter(stops, 15)).toEqual(stops[1]);
+    expect(stopAfter(stops, 40)).toBeNull();
+    expect(stopBefore(stops, 40)).toEqual(stops[0]);
+    expect(stopBefore(stops, 15)).toBeNull();
+  });
+
+  it('finds the closest day with matches either side', () => {
+    const counts = ['2026-10-09', '2026-10-05', '2026-10-02'].map((day) => ({ day, count: 1 }));
+    expect(neighbouringDay(counts, '2026-10-05', 1)).toBe('2026-10-09');
+    expect(neighbouringDay(counts, '2026-10-05', -1)).toBe('2026-10-02');
+    // From a day without matches of its own.
+    expect(neighbouringDay(counts, '2026-10-04', 1)).toBe('2026-10-05');
+    expect(neighbouringDay(counts, '2026-10-09', 1)).toBeNull();
+    expect(neighbouringDay(counts, '2026-10-02', -1)).toBeNull();
   });
 });
