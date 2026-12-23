@@ -61,9 +61,13 @@ export function useDayMatches(
  * Days where `query` was on screen, newest first. Empty for a blank query.
  * While a changed query loads, the previous query's days stay, so the
  * "Also on" bar doesn't vanish and reappear on every keystroke; it goes only
- * when a search finds nothing (or fails).
+ * when a search finds nothing (or fails). `countsLoading` says that `counts`
+ * may still be the previous query's.
  */
-export function useMatchCounts(query: string, version: string | null): Array<DayCount> {
+export function useMatchCounts(
+  query: string,
+  version: string | null,
+): { counts: Array<DayCount>; countsLoading: boolean } {
   const blank = query.trim() === "";
   const { value, error } = useAnswer(blank ? null : query, version, () => countMatches(query));
   const settled = blank || error !== null ? [] : value;
@@ -73,7 +77,7 @@ export function useMatchCounts(query: string, version: string | null): Array<Day
   if (settled !== null && settled !== shown && !(settled.length === 0 && shown.length === 0)) {
     setShown(settled);
   }
-  return settled ?? shown;
+  return { counts: settled ?? shown, countsLoading: settled === null };
 }
 
 /**

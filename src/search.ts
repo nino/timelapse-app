@@ -74,18 +74,38 @@ export function rangeAt(ranges: Array<Stop>, index: number): number {
   return ranges.findIndex((range) => range.index <= index && index < range.endIndex);
 }
 
-/** The stop after frame `index`, wrapping round to the first. */
-export function nextStop(stops: Array<Stop>, index: number): Stop | null {
-  return stops.find((stop) => stop.index > index) ?? stops[0] ?? null;
+/** The stop after frame `index`, or null after the last. */
+export function stopAfter(stops: Array<Stop>, index: number): Stop | null {
+  return stops.find((stop) => stop.index > index) ?? null;
 }
 
 /**
  * The stop before the one frame `index` is in (or before `index`, if it is in
- * none), wrapping round to the last.
+ * none), or null before the first.
  */
-export function previousStop(stops: Array<Stop>, index: number): Stop | null {
+export function stopBefore(stops: Array<Stop>, index: number): Stop | null {
   const current = rangeAt(stops, index);
   const from = current === -1 ? index : stops[current].index;
-  const before = stops.filter((stop) => stop.index < from);
-  return before[before.length - 1] ?? stops[stops.length - 1] ?? null;
+  return stops.filter((stop) => stop.index < from).at(-1) ?? null;
+}
+
+/** `stopAfter`, wrapping round to the first. */
+export function nextStop(stops: Array<Stop>, index: number): Stop | null {
+  return stopAfter(stops, index) ?? stops[0] ?? null;
+}
+
+/** `stopBefore`, wrapping round to the last. */
+export function previousStop(stops: Array<Stop>, index: number): Stop | null {
+  return stopBefore(stops, index) ?? stops.at(-1) ?? null;
+}
+
+/**
+ * The closest day with matches after `day` (`direction` 1) or before it (-1),
+ * or null if there is none. `counts` runs newest first, as `countMatches`
+ * returns it.
+ */
+export function neighbouringDay(counts: Array<DayCount>, day: string, direction: 1 | -1): string | null {
+  const found =
+    direction === 1 ? counts.findLast((c) => c.day > day) : counts.find((c) => c.day < day);
+  return found?.day ?? null;
 }

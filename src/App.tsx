@@ -30,7 +30,17 @@ import { useTimeout } from "./hooks/useTimeout";
 import { OtherDays } from "./OtherDays";
 import { PendingStretches } from "./PendingStretches";
 import { AppMarks, MatchMarks } from "./ScrubberMarks";
-import { nextStop, previousStop, rangeAt, toStops, type DayMatch, type Stop } from "./search";
+import {
+  neighbouringDay,
+  nextStop,
+  previousStop,
+  rangeAt,
+  stopAfter,
+  stopBefore,
+  toStops,
+  type DayMatch,
+  type Stop,
+} from "./search";
 import { savedPlaybackSpeed, savePlaybackSpeed, SpeedPicker, type PlaybackSpeed } from "./SpeedPicker";
 import { fieldFrame, focusRing, segmentButton } from "./ui";
 import { relaunchIntoUpdate } from "./updates";
@@ -83,10 +93,10 @@ export function App({
   const ocrVersion = useOcrVersion();
   const { matches, matchesError } = useDayMatches(selectedDay, query, ocrVersion);
   const stops = React.useMemo(() => toStops(matches ?? []), [matches]);
-  const counts = useMatchCounts(query, ocrVersion);
+  const { counts, countsLoading } = useMatchCounts(query, ocrVersion);
   // A day picked from the "Also on" list opens on its first match once that
-  // day's matches have loaded.
-  const [jumpToFirstMatch, setJumpToFirstMatch] = React.useState<string | null>(null);
+  // day's matches have loaded; stepping back into a day opens it on its last.
+  const [pendingJump, setPendingJump] = React.useState<{ day: string; to: "first" | "last" } | null>(null);
   const findInput = React.useRef<HTMLInputElement>(null);
   const installedUpdate = useInstalledUpdate();
   // File → Export Timelapse… (⌘E) opens the export dialog.
@@ -153,15 +163,20 @@ export function App({
     }
   }
 
-  if (jumpToFirstMatch !== null) {
-    if (jumpToFirstMatch !== selectedDay) {
+  if (pendingJump !== null) {
+    if (pendingJump.day !== selectedDay) {
       // Left for another day before its matches arrived: forget the jump.
-      setJumpToFirstMatch(null);
+      setPendingJump(null);
     } else if (matches !== null && frameCount > 0) {
-      setJumpToFirstMatch(null);
-      if (stops.length > 0) goTo(stops[0].index);
+      setPendingJump(null);
+      const stop = pendingJump.to === "first" ? stops[0] : stops.at(-1);
+      if (stop) goTo(stop.index);
     }
   }
+  const openAtMatch = (date: string, to: "first" | "last"): void => {
+    setSelectedDay(date);
+    setPendingJump({ day: date, to });
+  };
 
   const stepToMatch = React.useCallback(
     (direction: 1 | -1): void => {
@@ -171,6 +186,31 @@ export function App({
     },
     [stops, currentIndex, goTo],
   );
+
+  // The same across days: past the day's last match comes the first one of
+  // the next day that has any. It doesn't wrap round, so the ends show that
+  // every match has been seen.
+  const acrossDays = (direction: 1 | -1): (() => void) | null => {
+    if (selectedDay === null) return null;
+    const stop = direction === 1 ? stopAfter(stops, currentIndex) : stopBefore(stops, currentIndex);
+    if (stop) return () => goTo(stop.index);
+    // Until the day and its matches have loaded, there is no telling whether
+    // it has more; leaving now would skip them. And until the counts have
+    // caught up with what is typed, they may name a day that only the
+    // previous search was found on. Waiting does nothing rather than being
+    // null, because a button disabled for a moment loses keyboard focus.
+    const loading =
+      day === null ||
+      (matches === null && matchesError === null) ||
+      countsLoading ||
+      typed.trim() !== query;
+    if (loading) return ignore;
+    const date = neighbouringDay(counts, selectedDay, direction);
+    if (date === null) return null;
+    return () => openAtMatch(date, direction === 1 ? "first" : "last");
+  };
+  const previousAcrossDays = acrossDays(-1);
+  const nextAcrossDays = acrossDays(1);
 
   // ⌘F / Ctrl+F jumps to the find bar.
   useEventListener("keydown", (e) => {
@@ -413,7 +453,8 @@ export function App({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    stepToMatch(e.shiftKey ? -1 : 1);
+                    if (e.metaKey || e.ctrlKey) (e.shiftKey ? previousAcrossDays : nextAcrossDays)?.();
+                    else stepToMatch(e.shiftKey ? -1 : 1);
                   } else if (e.key === "Escape") {
                     setTyped("");
                     e.currentTarget.blur();
@@ -474,10 +515,9 @@ export function App({
           counts={counts}
           selectedDay={selectedDay}
           today={today}
-          onPick={(date) => {
-            setSelectedDay(date);
-            setJumpToFirstMatch(date);
-          }}
+          onPick={(date) => openAtMatch(date, "first")}
+          onPrevious={previousAcrossDays}
+          onNext={nextAcrossDays}
         />
       </header>
 
