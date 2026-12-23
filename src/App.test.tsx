@@ -828,7 +828,34 @@ describe('App', () => {
       fireEvent.click(await screen.findByRole('button', { name: /2026-09-02/ }));
       await waitFor(() => expect(dayPicker()).toHaveTextContent('2026-09-02'));
       await waitFor(() => expect(screen.queryByRole('button', { name: /2026-09-01/ })).not.toBeInTheDocument());
+
+      // The open day keeps its place in the list, marked, but isn't counted.
+      fireEvent.click(screen.getByRole('button', { name: /^1 more day/ }));
+      expect(await screen.findByRole('button', { name: /2026-09-02/ })).toHaveAttribute('aria-current', 'true');
+      expect(screen.getByRole('button', { name: /2026-09-01/ })).not.toHaveAttribute('aria-current');
       await settleFrameTime();
+    });
+
+    it('opens the list of other days scrolled to the open day', async () => {
+      mockLibrary({ '2026-09-02': 50, '2026-10-04': 100 });
+      const counts = ['07', '06', '05', '03', '02', '01'].map((d) => ({ day: `2026-09-${d}`, count: 1 }));
+      mockSearch('cargo', { '2026-09-02': [match(7)] }, counts);
+      // happy-dom does no layout: a 100px list whose rows sit 500px down.
+      const box = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ): DOMRect {
+        return this.hasAttribute('aria-current') ? new DOMRect(0, 500, 100, 20) : new DOMRect(0, 0, 100, 100);
+      });
+      try {
+        render(<App initialPosition={{ day: '2026-09-02', index: 7 }} />);
+        await search('cargo');
+        fireEvent.click(screen.getByRole('button', { name: /^1 more day/ }));
+        const row = await screen.findByRole('button', { name: /2026-09-02/ });
+        expect(row.parentElement?.scrollTop).toBe(460);
+        await settleFrameTime();
+      } finally {
+        box.mockRestore();
+      }
     });
   });
 

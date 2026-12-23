@@ -471,7 +471,8 @@ export function App({
         </div>
 
         <OtherDays
-          counts={counts.filter((c) => c.day !== selectedDay)}
+          counts={counts}
+          selectedDay={selectedDay}
           today={today}
           onPick={(date) => {
             setSelectedDay(date);
