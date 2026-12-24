@@ -9,6 +9,7 @@ import * as dayAppsHook from './hooks/useDayApps';
 import * as dayPreviewsHook from './hooks/useDayPreviews';
 import * as library from './hooks/useLibrary';
 import * as ocrSearch from './hooks/useOcrSearch';
+import * as searchModule from './search';
 import type { DayCount, DayMatch, LineBox } from './search';
 import * as settings from './settings';
 import * as updates from './updates';
@@ -35,6 +36,8 @@ const onUpdateReady = spyOn(updates, 'onUpdateReady');
 const relaunchIntoUpdate = spyOn(updates, 'relaunchIntoUpdate').mockResolvedValue(undefined);
 const getSettings = spyOn(settings, 'getSettings');
 const getDayVideos = spyOn(frames, 'getDayVideos');
+const preloadFrame = spyOn(frames, 'preloadFrame');
+const searchDay = spyOn(searchModule, 'searchDay');
 
 afterAll(() => {
   setViewerPosition.mockRestore();
@@ -42,6 +45,8 @@ afterAll(() => {
   useDay.mockRestore();
   useDayStatuses.mockRestore();
   getFrameTime.mockRestore();
+  preloadFrame.mockRestore();
+  searchDay.mockRestore();
   onFramesDecoded.mockRestore();
   useDayMatches.mockRestore();
   useMatchCounts.mockRestore();
@@ -75,6 +80,7 @@ function mockSearch(
     matches: q === '' ? [] : q === query && date ? (matches[date] ?? []) : [],
     matchesError: null,
   }));
+  searchDay.mockImplementation(async (date: string, q: string) => (q === query ? (matches[date] ?? []) : []));
   useMatchCounts.mockImplementation((q: string) => ({
     counts: q === query ? counts : [],
     countsLoading: false,
@@ -162,6 +168,7 @@ describe('App', () => {
   beforeEach(() => {
     mock.clearAllMocks();
     getFrameTime.mockResolvedValue(null);
+    preloadFrame.mockResolvedValue(undefined);
     mockSearch('', {});
     getPendingFrames.mockResolvedValue({ frameCount: 0, ranges: [], undecoded: [] });
     onFramesDecoded.mockResolvedValue((): void => {});
@@ -833,6 +840,84 @@ describe('App', () => {
       await settleFrameTime();
     });
 
+    it('preloads the match either side of the day, once its own frame is up', async () => {
+      mockLibrary({ '2026-10-02': 50, '2026-10-03': 50, '2026-10-04': 100 });
+      mockSearch(
+        'cargo',
+        { '2026-10-02': [match(5), match(20, 25), match(25)], '2026-10-03': [match(7), match(30)], '2026-10-04': [match(3), match(9)] },
+        ['04', '03', '02'].map((d) => ({ day: `2026-10-${d}`, count: 2 })),
+      );
+      render(<App initialPosition={{ day: '2026-10-03', index: 7 }} />);
+      await search('cargo');
+      await settleFrameTime();
+      expect(preloadFrame).not.toHaveBeenCalled();
+
+      // On the day's first match, only « leaves the day. It lands on the
+      // start of the day before's last stretch.
+      finishLoading();
+      await waitFor(() => expect(preloadFrame.mock.calls).toEqual([['2026-10-02', 20]]));
+
+      // On its last, only » does.
+      fireEvent.click(screen.getByRole('button', { name: 'Next match on any day' }));
+      finishLoading();
+      await waitFor(() => expect(preloadFrame.mock.calls).toEqual([['2026-10-02', 20], ['2026-10-04', 3]]));
+
+      // Coming back to one that is ready asks for nothing.
+      fireEvent.click(screen.getByRole('button', { name: 'Previous match on any day' }));
+      finishLoading();
+      await settleFrameTime();
+      expect(preloadFrame).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the last frame up while stepping into another day, until the match has loaded', async () => {
+      mockLibrary({ '2026-10-03': 50, '2026-10-04': 100 });
+      mockSearch('cargo', { '2026-10-03': [match(7)], '2026-10-04': [match(20)] }, [
+        { day: '2026-10-04', count: 1 },
+        { day: '2026-10-03', count: 1 },
+      ]);
+      const { rerender } = render(<App initialPosition={{ day: '2026-10-04', index: 20 }} />);
+      await search('cargo');
+      finishLoading();
+      const ready = { useDay: useDay.getMockImplementation()!, useDayMatches: useDayMatches.getMockImplementation()! };
+
+      // The day loads, then its matches; all along the old frame stays, and
+      // the day's last frame is never asked for.
+      useDay.mockImplementation(() => ({ day: null, dayError: null }));
+      useDayMatches.mockImplementation(() => ({ matches: null, matchesError: null }));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous match on any day' }));
+      expect(dayPicker()).toHaveTextContent('2026-10-03');
+      expect(shownFrame()).toBe(frameUrl('2026-10-04', 20));
+      expect(screen.queryByText('Loading…')).not.toBeInTheDocument();
+      useDay.mockImplementation(ready.useDay);
+      rerender(<App />);
+      expect(shownFrame()).toBe(frameUrl('2026-10-04', 20));
+      useDayMatches.mockImplementation(ready.useDayMatches);
+      rerender(<App />);
+      expect(shownFrame()).toBe(frameUrl('2026-10-03', 7));
+      await settleFrameTime();
+    });
+
+    it('calls the jump off when the scrubber is moved before the matches arrive', async () => {
+      mockLibrary({ '2026-10-03': 50, '2026-10-04': 100 });
+      mockSearch('cargo', { '2026-10-03': [match(7)], '2026-10-04': [match(20)] }, [
+        { day: '2026-10-04', count: 1 },
+        { day: '2026-10-03', count: 1 },
+      ]);
+      const { rerender } = render(<App initialPosition={{ day: '2026-10-04', index: 20 }} />);
+      await search('cargo');
+      finishLoading();
+      const ready = useDayMatches.getMockImplementation()!;
+      useDayMatches.mockImplementation(() => ({ matches: null, matchesError: null }));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous match on any day' }));
+
+      fireEvent.change(screen.getByRole('slider'), { target: { value: '30' } });
+      expect(shownFrame()).toBe(frameUrl('2026-10-03', 30));
+      useDayMatches.mockImplementation(ready);
+      rerender(<App />);
+      expect(position()).toBe('31 / 50');
+      await settleFrameTime();
+    });
+
     it('does not step past a day whose matches are still loading', async () => {
       mockLibrary({ '2026-10-02': 50, '2026-10-03': 50, '2026-10-04': 100 });
       mockSearch('cargo', {}, ['04', '03', '02'].map((d) => ({ day: `2026-10-${d}`, count: 1 })));
@@ -1160,6 +1245,34 @@ describe('App', () => {
       expect(element).not.toHaveClass('invisible');
       finishLoading();
       await waitFor(() => expect(video()).toBeNull());
+      await settleFrameTime();
+    });
+
+    it('waits for the match when jumping into a video day', async () => {
+      mockVideoDay(true);
+      mockLibrary({ '2026-10-01': 200, '2026-10-02': 50 }, 'video');
+      getDayVideos.mockImplementation(async (date: string) => ({
+        frameCount: 200,
+        spans: date === '2026-10-01' ? [{ start: 0, end: 200, file: hour, fps: 15 }] : [],
+      }));
+      mockSearch('cargo', { '2026-10-01': [match(7)], '2026-10-02': [match(20)] }, [
+        { day: '2026-10-02', count: 1 },
+        { day: '2026-10-01', count: 1 },
+      ]);
+      const { rerender } = render(<App initialPosition={{ day: '2026-10-02', index: 20 }} />);
+      await search('cargo');
+      finishLoading();
+      const ready = useDayMatches.getMockImplementation()!;
+      useDayMatches.mockImplementation(() => ({ matches: null, matchesError: null }));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous match on any day' }));
+      await waitFor(() => expect(getDayVideos).toHaveBeenCalledWith('2026-10-01'));
+      await act(async () => {});
+      expect(video()).toBeNull();
+      expect(shownFrame()).toBe(frameUrl('2026-10-02', 20));
+
+      useDayMatches.mockImplementation(ready);
+      rerender(<App />);
+      expect(video()).toHaveAttribute('aria-label', 'Frame 8');
       await settleFrameTime();
     });
 

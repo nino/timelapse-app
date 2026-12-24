@@ -24,6 +24,7 @@ import {
 } from "./hooks/useOcrSearch";
 import { inRanges, usePendingFrames } from "./hooks/usePendingFrames";
 import { usePlayback } from "./hooks/usePlayback";
+import { usePreloadedMatch } from "./hooks/usePreloadedMatch";
 import { useSettings } from "./hooks/useSettings";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import { useTimeout } from "./hooks/useTimeout";
@@ -79,8 +80,14 @@ export function App({
   const currentIndex = followsLiveEdge
     ? Math.max(frameCount - 1, 0)
     : Math.min(position.index ?? 0, Math.max(frameCount - 1, 0));
+  // A day picked from the "Also on" list opens on its first match once that
+  // day's matches have loaded; stepping back into a day opens it on its last.
+  const [pendingJump, setPendingJump] = React.useState<{ day: string; to: "first" | "last" } | null>(null);
   const goTo = React.useCallback(
     (index: number): void => {
+      // Moving by hand while a jump waits for its matches calls it off: the
+      // frame moved to shows, and isn't left again when they arrive.
+      setPendingJump(null);
       setPosition({ day: selectedDay, index: index >= frameCount - 1 ? null : index });
     },
     [selectedDay, frameCount],
@@ -94,9 +101,6 @@ export function App({
   const { matches, matchesError } = useDayMatches(selectedDay, query, ocrVersion);
   const stops = React.useMemo(() => toStops(matches ?? []), [matches]);
   const { counts, countsLoading } = useMatchCounts(query, ocrVersion);
-  // A day picked from the "Also on" list opens on its first match once that
-  // day's matches have loaded; stepping back into a day opens it on its last.
-  const [pendingJump, setPendingJump] = React.useState<{ day: string; to: "first" | "last" } | null>(null);
   const findInput = React.useRef<HTMLInputElement>(null);
   const installedUpdate = useInstalledUpdate();
   // File → Export Timelapse… (⌘E) opens the export dialog.
@@ -167,7 +171,7 @@ export function App({
     if (pendingJump.day !== selectedDay) {
       // Left for another day before its matches arrived: forget the jump.
       setPendingJump(null);
-    } else if (matches !== null && frameCount > 0) {
+    } else if (day !== null && (matches !== null || matchesError !== null)) {
       setPendingJump(null);
       const stop = pendingJump.to === "first" ? stops[0] : stops.at(-1);
       if (stop) goTo(stop.index);
@@ -187,6 +191,16 @@ export function App({
     [stops, currentIndex, goTo],
   );
 
+  // Until the day and its matches have loaded, there is no telling whether it
+  // has more; leaving for another day now would skip them. And until the
+  // counts have caught up with what is typed, they may name a day that only
+  // the previous search was found on.
+  const searchLoading =
+    day === null ||
+    (matches === null && matchesError === null) ||
+    countsLoading ||
+    typed.trim() !== query;
+
   // The same across days: past the day's last match comes the first one of
   // the next day that has any. It doesn't wrap round, so the ends show that
   // every match has been seen.
@@ -194,17 +208,9 @@ export function App({
     if (selectedDay === null) return null;
     const stop = direction === 1 ? stopAfter(stops, currentIndex) : stopBefore(stops, currentIndex);
     if (stop) return () => goTo(stop.index);
-    // Until the day and its matches have loaded, there is no telling whether
-    // it has more; leaving now would skip them. And until the counts have
-    // caught up with what is typed, they may name a day that only the
-    // previous search was found on. Waiting does nothing rather than being
-    // null, because a button disabled for a moment loses keyboard focus.
-    const loading =
-      day === null ||
-      (matches === null && matchesError === null) ||
-      countsLoading ||
-      typed.trim() !== query;
-    if (loading) return ignore;
+    // Waiting does nothing rather than being null, because a button disabled
+    // for a moment loses keyboard focus.
+    if (searchLoading) return ignore;
     const date = neighbouringDay(counts, selectedDay, direction);
     if (date === null) return null;
     return () => openAtMatch(date, direction === 1 ? "first" : "last");
@@ -293,7 +299,9 @@ export function App({
     dayVideos?.spans.find(
       (span) => span.start <= currentIndex && currentIndex < span.end && span.end <= frameCount,
     ) ?? null;
-  const span = videoSpan && !failedVideos.has(videoSpan.file) ? videoSpan : null;
+  // A jump waiting for its match hasn't got a frame to show yet; until then
+  // `currentIndex` is the day's last.
+  const span = pendingJump === null && videoSpan && !failedVideos.has(videoSpan.file) ? videoSpan : null;
   // What the video player last finished seeking to, and what it showed.
   // Cleared once an <img> frame has replaced it.
   const [videoShown, setVideoShown] = React.useState<{
@@ -312,21 +320,25 @@ export function App({
   const videoOnScreen =
     span !== null && videoShown?.day === selectedDay && videoShown.span.file === span.file;
 
+  // Changing day keeps the last frame up until the new day's is in, unless
+  // the new day turns out to have none. A jump to a match also waits for the
+  // match, rather than first loading the day's last frame.
+  const waitingForDay = day === null || pendingJump !== null;
   const heldVideo =
-    videoShown !== null && videoShown.day === selectedDay && !videoOnScreen && videoShown.span.file !== span?.file
+    videoShown !== null && (waitingForDay || frameCount > 0) && !videoOnScreen && videoShown.span.file !== span?.file
       ? videoShown
       : null;
   // While the video player shows the frame, the <img> keeps whatever it last
   // showed, underneath, until the player has a frame up.
   const { src, frameFailed, loaded, settled, onLoad, onError } = useGatedImage(
-    span ? undefined : wantedSrc,
+    span || waitingForDay ? undefined : wantedSrc,
     moving && previewStandsIn,
   );
   // Once the <img> has settled on the wanted frame, the video's last frame
   // no longer stands in for it. Checked here rather than in `onLoad`: a
   // failed load must uncover the error, and coming back from a video to the
   // frame the <img> still shows loads nothing at all.
-  if (!span && videoShown !== null && wantedSrc !== null && settled === wantedSrc) {
+  if (!span && !waitingForDay && videoShown !== null && wantedSrc !== null && settled === wantedSrc) {
     setVideoShown(null);
   }
   // Released, and the exact frame is in (or failed, or the video player has
@@ -337,6 +349,9 @@ export function App({
   }
   const showPreview = span === null && previewStandsIn && loaded !== wantedSrc;
   const [speed, setSpeed] = React.useState<PlaybackSpeed>(savedPlaybackSpeed);
+  const frameShown = span
+    ? videoOnScreen && videoShown.wanted === currentIndex
+    : wantedSrc !== null && settled === wantedSrc;
   const { playing, togglePlaying } = usePlayback({
     frameMs: 1000 / speed,
     selectedDay,
@@ -346,11 +361,23 @@ export function App({
     // The next frame is asked for only once this one is on screen (or has
     // failed), so playback slows down rather than queueing decodes when
     // frames come from video faster than they can be decoded.
-    frameShown: span
-      ? videoOnScreen && videoShown.wanted === currentIndex
-      : wantedSrc !== null && settled === wantedSrc,
+    frameShown,
     goTo,
   });
+  // When the next « or » would leave the day, get the frame it lands on ready
+  // meanwhile. Only once this frame is up, so as not to slow it down, and not
+  // while scrubbing or playing, which would pass such points without stopping.
+  const mayJump = selectedDay !== null && frameShown && !pointerDown && !playing && !searchLoading;
+  usePreloadedMatch(
+    mayJump && !stopBefore(stops, currentIndex) ? neighbouringDay(counts, selectedDay, -1) : null,
+    query,
+    "last",
+  );
+  usePreloadedMatch(
+    mayJump && !stopAfter(stops, currentIndex) ? neighbouringDay(counts, selectedDay, 1) : null,
+    query,
+    "first",
+  );
   const [frameSize, setFrameSize] = React.useState(DEFAULT_FRAME_SIZE);
   // Kept as is when unchanged, so the outlines don't re-render.
   const showFrameSize = (size: { width: number; height: number }): void =>
