@@ -164,6 +164,16 @@ async fn get_frame_time(
     .await
 }
 
+/// Get a frame the viewer may jump to next ready. See `FrameSource::preload`.
+#[tauri::command]
+async fn preload_frame(
+    source: State<'_, FrameSourceState>,
+    date: String,
+    index: usize,
+) -> Result<(), String> {
+    with_frame_source(source.inner(), move |s| s.preload(&date, index)).await
+}
+
 /// How long frames took from the page asking for them to having them on
 /// screen, in milliseconds, for the scrub log (`scrub_log`): `milliseconds`
 /// for `<img>` frames, `seeks` for the beta video player's seeks.
@@ -800,6 +810,7 @@ pub fn run() {
             get_day,
             get_day_statuses,
             get_frame_time,
+            preload_frame,
             report_frames_shown,
             get_pending_frames,
             get_day_videos,

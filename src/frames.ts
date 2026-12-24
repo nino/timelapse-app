@@ -58,6 +58,14 @@ export function getFrameTime(
   return invoke<FrameTime | null>("get_frame_time", { date, index });
 }
 
+/**
+ * Get frame `index` of `date` ready in the frame source, so that loading its
+ * `frameUrl` is quick, without moving read-ahead away from the frame on screen.
+ */
+export function preloadFrame(date: string, index: number): Promise<void> {
+  return invoke<void>("preload_frame", { date, index });
+}
+
 /** Mirrors `PendingFrames` in Rust. */
 export type PendingFrames = {
   /** The day's frame count when the ranges were found. */

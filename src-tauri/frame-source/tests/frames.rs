@@ -652,6 +652,52 @@ fn serves_an_undecoded_frame_alone_then_decodes_its_chunk() {
     assert!(source.frame("2024-12-20", 2 * CHUNK_FRAMES).is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn serves_a_preloaded_frame_without_decoding_it_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let lib = Library::new();
+    for day in ["2024-12-20", "2024-12-21"] {
+        make_video(&lib.root.path().join(format!("{day}--09-00-00.mov")), 2 * CHUNK_FRAMES, 0);
+    }
+    let ffmpeg = lib.scratch.path().join("ffmpeg");
+    let write_ffmpeg = |script: &str| {
+        // Replaced whole, never written in place: a running script can't be.
+        let new = lib.scratch.path().join("ffmpeg.new");
+        fs::write(&new, script).unwrap();
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&new, &ffmpeg).unwrap();
+    };
+    write_ffmpeg("#!/bin/sh\nexec ffmpeg \"$@\"\n");
+    let source = FrameSource::new(
+        lib.root.path().to_path_buf(),
+        lib.cache.path().to_path_buf(),
+        u64::MAX,
+        Tools::new(&ffmpeg),
+    )
+    .unwrap()
+    .read_ahead(|_| {});
+
+    let index = CHUNK_FRAMES + 47;
+    source.preload("2024-12-21", index).unwrap();
+    // Probes the other day's video while that still works.
+    assert_eq!(source.day("2024-12-20").unwrap().frame_count, 2 * CHUNK_FRAMES);
+    // From here on nothing can be decoded.
+    write_ffmpeg("#!/bin/sh\nexit 1\n");
+    // Only that one frame was: read-ahead stays with the viewer.
+    let all = [FrameRange { start: 0, end: 2 * CHUNK_FRAMES }];
+    assert_eq!(source.pending("2024-12-21").unwrap().undecoded, all);
+    assert_frame(&source, "2024-12-21", index, index * LEVEL_STEP % 256, lib.scratch.path());
+    assert!(source.frame("2024-12-21", index + 1).is_err());
+
+    // A preload that fails leaves the frame to be decoded when asked for. On
+    // the other day, because read-ahead may still be trying this one's
+    // chunks, and a preload leaves a chunk being decoded to it.
+    assert!(source.preload("2024-12-20", 3).is_err());
+    write_ffmpeg("#!/bin/sh\nexec ffmpeg \"$@\"\n");
+    assert_frame(&source, "2024-12-20", 3, 3 * LEVEL_STEP, lib.scratch.path());
+}
+
 #[test]
 fn reads_back_from_the_end_of_a_day_it_opens_on() {
     let lib = Library::new();

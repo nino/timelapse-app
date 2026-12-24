@@ -25,10 +25,10 @@ pub mod previews;
 mod read_ahead;
 mod video;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration as StdDuration, SystemTime};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime};
@@ -53,6 +53,10 @@ pub const CHUNK_FRAMES: usize = 150;
 /// (Alt+arrow) is 100 frames, so one step never lands on a chunk read-ahead
 /// hasn't asked for.
 pub const READ_AHEAD_FRAMES: usize = 100;
+
+/// How many preloaded frames are kept: the viewer preloads at most one either
+/// side of where it is, so this also covers the step before.
+const PRELOADED_FRAMES: usize = 4;
 
 /// How many videos are probed at once. A probe has ffmpeg read the whole
 /// file, so this is a limit on disk reads, not on CPU: two keep an SSD busy
@@ -254,6 +258,16 @@ impl Segment {
 
 type PlanStamps = ((Option<SystemTime>, Option<SystemTime>), Arc<Vec<Segment>>);
 
+/// A frame decoded ahead of being asked for, named by its video's cache key
+/// and its index there. The bytes are set once it is decoded (None if that
+/// failed), so that a viewer who gets there first waits for that decode
+/// rather than starting another.
+struct Preloaded {
+    key: String,
+    index: usize,
+    bytes: Arc<OnceLock<Option<Vec<u8>>>>,
+}
+
 type StepTimer = Box<dyn Fn(&'static str, StdDuration) + Send + Sync>;
 
 pub struct FrameSource {
@@ -266,6 +280,8 @@ pub struct FrameSource {
     step_timer: Option<StepTimer>,
     /// The last frame asked for, to tell which way the viewer is moving.
     last_frame: Mutex<Option<(String, usize)>>,
+    /// The latest frames `preload` was asked for, oldest first.
+    preloaded: Mutex<VecDeque<Preloaded>>,
     /// None unless `with_previews` switched them on.
     previews: Option<Arc<PreviewStore>>,
     /// Where the viewer is, for building previews around it first: the day
@@ -327,6 +343,7 @@ impl FrameSource {
             read_ahead: None,
             step_timer: None,
             last_frame: Mutex::new(None),
+            preloaded: Mutex::new(VecDeque::new()),
             previews: None,
             viewing: Mutex::new(Viewing::default()),
             viewing_changed: Condvar::new(),
@@ -585,6 +602,52 @@ impl FrameSource {
         frame
     }
 
+    /// Get frame `index` of `date` ready, so that `frame` returns it at once.
+    /// For a frame the viewer may jump to: it doesn't count as the viewer
+    /// being there, so read-ahead and the preview builder stay where they are.
+    pub fn preload(&self, date: &str, index: usize) -> Result<(), Error> {
+        let segments = self.plan(parse_date(date)?)?;
+        let (Segment::Video { file, info }, local) = locate(&segments, date, index)? else {
+            return Ok(()); // a screenshot only has to be read
+        };
+        let key = cache_key(file)?;
+        let chunk = local / CHUNK_FRAMES;
+        if self.cache.contains(&key, chunk) || self.cache.filling(&key, chunk) {
+            return Ok(());
+        }
+        let bytes = {
+            let mut preloaded = self.preloaded.lock().unwrap();
+            if preloaded.iter().any(|p| p.key == key && p.index == local) {
+                return Ok(());
+            }
+            if preloaded.len() == PRELOADED_FRAMES {
+                preloaded.pop_front();
+            }
+            let bytes = Arc::new(OnceLock::new());
+            preloaded.push_back(Preloaded { key, index: local, bytes: Arc::clone(&bytes) });
+            bytes
+        };
+        let mut result = Ok(());
+        bytes.get_or_init(|| {
+            video::extract_frame(&self.tools, &file.path, *info, local).unwrap_or_else(|e| {
+                result = Err(e);
+                None
+            })
+        });
+        result
+    }
+
+    /// The frame `preload` decoded, waiting for it if it is still being
+    /// decoded. None if it wasn't asked for, or failed.
+    fn preloaded_frame(&self, key: &str, index: usize) -> Option<Vec<u8>> {
+        let bytes = {
+            let preloaded = self.preloaded.lock().unwrap();
+            let found = preloaded.iter().find(|p| p.key == key && p.index == index)?;
+            Arc::clone(&found.bytes)
+        };
+        bytes.wait().clone()
+    }
+
     fn frame_in(
         &self,
         day: NaiveDate,
@@ -625,7 +688,11 @@ impl FrameSource {
                     && !self.cache.contains(&key, chunk)
                     && !self.cache.filling(&key, chunk)
                 {
-                    return match video::extract_frame(&self.tools, &file.path, *info, local)? {
+                    let bytes = match self.preloaded_frame(&key, local) {
+                        Some(bytes) => Some(bytes),
+                        None => video::extract_frame(&self.tools, &file.path, *info, local)?,
+                    };
+                    return match bytes {
                         Some(bytes) => Ok(Frame {
                             bytes,
                             mime: "image/jpeg",
