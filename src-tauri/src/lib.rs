@@ -463,10 +463,10 @@ fn get_installed_update(updater: State<'_, UpdaterState>) -> Option<String> {
     updater::installed_version(&updater)
 }
 
-/// The Update button: quit and open the installed update.
+/// The Update button: quit and open the newest update.
 #[tauri::command]
-fn relaunch_into_update(app: AppHandle) {
-    updater::relaunch_into_update(&app);
+async fn relaunch_into_update(app: AppHandle) {
+    updater::relaunch_into_update(&app).await;
 }
 
 #[tauri::command]

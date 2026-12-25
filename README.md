@@ -37,7 +37,8 @@ there are no analytics.
   launch and hourly, and install it while "Update automatically" is on in
   Settings (⌘,). They never ask for an admin password in the background,
   and never relaunch the app by themselves: an installed update starts the
-  next time the app opens, or when you click **Update** in the title bar.
+  next time the app opens, or when you click **Update** in the title bar,
+  which first fetches any release that has come out since.
   "Check for Updates…" in the app menu works either way.
 
 ### Keyboard

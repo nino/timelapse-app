@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
+semver = "1"
 tauri-plugin-dialog = "2"
 flate2 = "1"
 tar = "0.4"
