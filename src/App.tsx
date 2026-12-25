@@ -13,7 +13,6 @@ import { useDayPreviews } from "./hooks/useDayPreviews";
 import { useDebounced } from "./hooks/useDebounced";
 import { useEventListener } from "./hooks/useEventListener";
 import { useGatedImage } from "./hooks/useGatedImage";
-import { useInstalledUpdate } from "./hooks/useInstalledUpdate";
 import { useLatestLoad } from "./hooks/useLatestLoad";
 import { useDay, useDays } from "./hooks/useLibrary";
 import {
@@ -44,7 +43,7 @@ import {
 } from "./search";
 import { savedPlaybackSpeed, savePlaybackSpeed, SpeedPicker, type PlaybackSpeed } from "./SpeedPicker";
 import { fieldFrame, focusRing, segmentButton } from "./ui";
-import { relaunchIntoUpdate } from "./updates";
+import { UpdateButton } from "./UpdateButton";
 import { VideoFrame } from "./VideoFrame";
 import { setViewerPosition, type ViewerPosition } from "./viewerPosition";
 
@@ -102,7 +101,6 @@ export function App({
   const stops = React.useMemo(() => toStops(matches ?? []), [matches]);
   const { counts, countsLoading } = useMatchCounts(query, ocrVersion);
   const findInput = React.useRef<HTMLInputElement>(null);
-  const installedUpdate = useInstalledUpdate();
   // File → Export Timelapse… (⌘E) opens the export dialog.
   const [exporting, setExporting] = React.useState(false);
   useTauriEvent(onOpenExport, () => setExporting(true), "the export menu item");
@@ -521,20 +519,7 @@ export function App({
                 </svg>
               </button>
             </div>
-            {installedUpdate !== null && (
-              <button
-                type="button"
-                title={`Relaunch to start version ${installedUpdate}`}
-                onClick={(): void => {
-                  relaunchIntoUpdate().catch((error: unknown) => {
-                    console.error("Error relaunching into the update:", error);
-                  });
-                }}
-                className={`h-7.5 shrink-0 rounded-xl bg-primary px-3 text-sm font-medium text-primary-fg transition-colors hover:bg-primary/90 ${focusRing}`}
-              >
-                Update
-              </button>
-            )}
+            <UpdateButton />
           </div>
         </div>
 

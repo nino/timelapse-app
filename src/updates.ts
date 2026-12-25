@@ -11,7 +11,10 @@ export function onUpdateReady(handler: (version: string) => void): Promise<Unlis
   return listen<string>("update-ready", (event) => handler(event.payload));
 }
 
-/** Quits and opens the installed update. */
+/**
+ * Quits and opens the installed update, first installing a newer one if it has
+ * come out since, which can take up to a minute.
+ */
 export function relaunchIntoUpdate(): Promise<void> {
   return invoke<void>("relaunch_into_update");
 }

@@ -13,6 +13,10 @@
 //!   macOS brings a newly opened app to the front, taking focus from whatever
 //!   the user was doing. Instead it tells the main window (`UPDATE_READY`),
 //!   which shows an Update button in the title bar that relaunches it.
+//!   The hourly checks go on while an update waits, and a newer release
+//!   replaces the waiting one. The button also checks once more before it
+//!   relaunches (`relaunch_into_update`), because the hour doesn't pass while
+//!   the Mac sleeps.
 //!   It never installs an update that needs an admin password (the app is in
 //!   a folder this account can't write to, such as /Applications for a
 //!   non-admin user), because the plugin would ask for one with no warning,
@@ -27,20 +31,30 @@
 //! doesn't make that alert active, so neither it nor any of the app's windows
 //! has focus until someone clicks.
 
-use std::sync::Arc;
+use semver::Version;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogKind,
 };
 use tauri_plugin_updater::{Update, UpdaterExt};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Notify;
 
 use crate::diagnostics;
 use crate::settings::SettingsStore;
 
 /// How often to look for a new release. Every push to `main` is one.
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// How long to wait for `latest.json`.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a download may go without receiving anything. Without a limit, one
+/// that stalls would stop the hourly checks for good. There is no limit on the
+/// whole download, because on a slow connection it would fail every time.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the Update button may spend getting a release newer than the one
+/// already installed before it relaunches into that one instead.
+const LAST_LOOK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Sent to the windows, with the version, once an update is installed and
 /// waiting for a relaunch.
 pub const UPDATE_READY: &str = "update-ready";
@@ -48,9 +62,10 @@ pub const UPDATE_READY: &str = "update-ready";
 /// Shared by the background loop and "Check for Updates…".
 #[derive(Default)]
 pub struct Updater {
-    /// Held while checking or installing, so the two never install at once.
-    /// Holds the version already installed on disk, waiting for a relaunch.
-    installed: Mutex<Option<String>>,
+    /// Held while installing, so two installs never overlap.
+    installing: tokio::sync::Mutex<()>,
+    /// The version already installed on disk, waiting for a relaunch.
+    installed: Mutex<Option<Version>>,
     /// Wakes the background loop early, when "Update automatically" is turned on.
     wake: Notify,
 }
@@ -62,6 +77,10 @@ impl Updater {
     /// now rather than at the next hourly tick.
     pub fn setting_changed(&self) {
         self.wake.notify_one();
+    }
+
+    fn installed(&self) -> Option<Version> {
+        self.installed.lock().unwrap().clone()
     }
 }
 
@@ -83,7 +102,6 @@ pub fn spawn(app: AppHandle) {
                         if let Err(e) = app.emit(UPDATE_READY, version) {
                             eprintln!("Couldn't announce the update: {}", e);
                         }
-                        break;
                     }
                     Ok(None) => {}
                     Err(e) => eprintln!("Update check failed: {}", e),
@@ -97,30 +115,46 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
-/// Installs a newer release if there is one, and returns its version. An
-/// update already installed and waiting for a relaunch counts as found.
+/// Installs the newest release if it isn't already running or installed, and
+/// returns its version.
 async fn install_newer(app: &AppHandle, updater: &Updater) -> Result<Option<String>, String> {
-    let mut installed = updater.installed.lock().await;
-    if installed.is_some() {
-        return Ok(installed.clone());
-    }
-    let Some(update) = check(app).await? else {
+    let _installing = updater.installing.lock().await;
+    let Some(update) = check(app, updater).await? else {
         return Ok(None);
     };
     install(&update).await?;
-    *installed = Some(update.version.clone());
-    Ok(installed.clone())
+    let version = Version::parse(&update.version).map_err(|e| e.to_string())?;
+    *updater.installed.lock().unwrap() = Some(version);
+    Ok(Some(update.version))
 }
 
-async fn check(app: &AppHandle) -> Result<Option<Update>, String> {
-    let updater = app.updater().map_err(|e| e.to_string())?;
-    let checked = updater.check().await.map_err(|e| e.to_string());
+/// The newest release, if it is newer than both the running version and the
+/// one waiting for a relaunch.
+async fn check(app: &AppHandle, updater: &Updater) -> Result<Option<Update>, String> {
+    let installed = updater.installed();
+    let checker = app
+        .updater_builder()
+        .timeout(CHECK_TIMEOUT)
+        // Unlike `timeout`, this also applies to the update's download.
+        .configure_client(|client| client.read_timeout(STALL_TIMEOUT))
+        .version_comparator(move |running, release| {
+            is_newer(&release.version, &running, installed.as_ref())
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    let checked = checker.check().await.map_err(|e| e.to_string());
     match &checked {
         Ok(Some(update)) => diagnostics::info("updater", format!("Found {}", update.version)).record(),
         Ok(None) => {}
         Err(e) => diagnostics::warn("updater", format!("Check failed: {}", e)).record(),
     }
     checked
+}
+
+/// The plugin alone compares with the running version only, so it would find
+/// an update that is already installed again on every check.
+fn is_newer(release: &Version, running: &Version, installed: Option<&Version>) -> bool {
+    release > installed.unwrap_or(running)
 }
 
 async fn install(update: &Update) -> Result<(), String> {
@@ -241,15 +275,14 @@ pub fn check_from_menu(app: AppHandle) {
             return;
         }
         let updater = Arc::clone(app.state::<UpdaterState>().inner());
-        let mut installed = updater.installed.lock().await;
-        if let Some(version) = installed.clone() {
-            drop(installed);
-            offer_relaunch(&app, &version);
-            return;
-        }
-        let update = match check(&app).await {
-            Ok(Some(update)) => update,
-            Ok(None) => {
+        let checked = check(&app, &updater).await;
+        let version = match (checked, updater.installed()) {
+            (Ok(Some(update)), _) => update.version,
+            (_, Some(installed)) => {
+                offer_relaunch(&app, &installed);
+                return;
+            }
+            (Ok(None), None) => {
                 tell(
                     &app,
                     "You're up to date",
@@ -257,12 +290,11 @@ pub fn check_from_menu(app: AppHandle) {
                 );
                 return;
             }
-            Err(e) => {
+            (Err(e), None) => {
                 warn(&app, "Couldn't check for updates", &e);
                 return;
             }
         };
-        let version = update.version.clone();
         let install_it = dialog(
             &app,
             "A new version is available",
@@ -276,11 +308,10 @@ pub fn check_from_menu(app: AppHandle) {
         if !install_it {
             return;
         }
-        match install(&update).await {
-            Ok(()) => {
-                *installed = Some(version);
-                relaunch(&app);
-            }
+        // Checks again, since the dialog may have been open for a while. It
+        // finds nothing if the background loop installed the update meanwhile.
+        match install_newer(&app, &updater).await {
+            Ok(_) => relaunch(&app),
             Err(e) if cancelled(&e) => {}
             Err(e) => warn(&app, "Couldn't install the update", &e),
         }
@@ -288,18 +319,28 @@ pub fn check_from_menu(app: AppHandle) {
 }
 
 /// The version installed on disk and waiting for a relaunch, if any, for a
-/// window that opens after `UPDATE_READY` was sent. `None` while a check or
-/// install is under way; `UPDATE_READY` follows if it installs one.
+/// window that opens after `UPDATE_READY` was sent.
 pub fn installed_version(updater: &Updater) -> Option<String> {
-    updater.installed.try_lock().ok().and_then(|installed| installed.clone())
+    updater.installed().map(|version| version.to_string())
 }
 
-/// The title bar's Update button: relaunch into the installed update.
-pub fn relaunch_into_update(app: &AppHandle) {
+/// The title bar's Update button: relaunch into the installed update, or into
+/// a newer release if one has come out since. If that one can't be had
+/// (offline, a slow download, an admin password needed), the update already
+/// installed will do.
+pub async fn relaunch_into_update(app: &AppHandle) {
+    if ENABLED && can_install_silently() {
+        let updater = Arc::clone(app.state::<UpdaterState>().inner());
+        match tokio::time::timeout(LAST_LOOK_TIMEOUT, install_newer(app, &updater)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => eprintln!("Couldn't get a newer update: {}", e),
+            Err(_) => diagnostics::warn("updater", "Gave up on a newer update; relaunching without it").record(),
+        }
+    }
     relaunch(app);
 }
 
-fn offer_relaunch(app: &AppHandle, version: &str) {
+fn offer_relaunch(app: &AppHandle, version: &Version) {
     let relaunch = dialog(
         app,
         "An update is ready",
@@ -449,6 +490,19 @@ fn writable(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_must_beat_both_the_running_and_the_installed_version() {
+        let v = |version: &str| Version::parse(version).unwrap();
+        let running = v("0.2.9");
+        assert!(is_newer(&v("0.2.10"), &running, None));
+        assert!(!is_newer(&v("0.2.9"), &running, None));
+
+        let installed = v("0.2.10");
+        assert!(is_newer(&v("0.2.11"), &running, Some(&installed)));
+        assert!(!is_newer(&v("0.2.10"), &running, Some(&installed)));
+        assert!(!is_newer(&v("0.2.9"), &running, Some(&installed)));
+    }
 
     #[test]
     fn a_bundle_in_a_writable_folder_can_be_replaced() {

@@ -1441,11 +1441,24 @@ describe('App', () => {
 
       act(() => announce('0.2.40'));
       const button = screen.getByRole('button', { name: 'Update' });
-      expect(button).toHaveAttribute('title', 'Relaunch to start version 0.2.40');
+      expect(button).toHaveAttribute('title', 'Relaunch to start version 0.2.40 or newer');
       expect(relaunchIntoUpdate).not.toHaveBeenCalled();
 
       fireEvent.click(button);
       expect(relaunchIntoUpdate).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Updating…' })).toBeDisabled();
+    });
+
+    it('offers the update again when relaunching fails', async () => {
+      const logged = spyOn(console, 'error').mockImplementation(() => {});
+      getInstalledUpdate.mockResolvedValue('0.2.40');
+      relaunchIntoUpdate.mockRejectedValueOnce(new Error('no'));
+      mockLibrary({ '2026-10-04': 3 });
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Update' }));
+      expect(await screen.findByRole('button', { name: 'Update' })).toBeEnabled();
+      expect(logged).toHaveBeenCalled();
+      logged.mockRestore();
     });
 
     it('offers an update installed before the window opened', async () => {
